@@ -4,9 +4,29 @@ import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
+import { findPromptBox, clearPromptKeys, type PromptBox, type ScreenRow } from '@/lib/promptBox'
 
 // The one terminal on the page, so Chat view can read the screen and type keys.
 let current: { term: XTerm; ws: () => WebSocket | null } | null = null
+
+// The visible screen, with whether each row is all dim (Claude's placeholder)
+function screenRows(term: XTerm): ScreenRow[] {
+  const buf = term.buffer.active
+  const rows: ScreenRow[] = []
+  for (let y = buf.viewportY; y < buf.viewportY + term.rows; y++) {
+    const line = buf.getLine(y)
+    let any = false, dim = true
+    for (let x = 0; line && x < term.cols && dim; x++) {
+      const cell = line.getCell(x)
+      const ch = cell?.getChars() ?? ''
+      if (!ch.trim() || ch === '❯') continue
+      any = true
+      if (!cell!.isDim()) dim = false
+    }
+    rows.push({ text: line?.translateToString(true) ?? '', dim: any && dim })
+  }
+  return rows
+}
 
 export function screenBottom(rows = 40): string {
   const t = current?.term
@@ -33,6 +53,8 @@ export function Terminal({ visible, ws }: Props) {
   const wsRef = useRef<WebSocket | null>(null)
   const observerRef = useRef<ResizeObserver | null>(null)
   const initializedRef = useRef(false)
+  // Set while Cmd+A's prompt selection is showing (see the key handler)
+  const promptSelRef = useRef<PromptBox | null>(null)
   const [imageStatus, setImageStatus] = useState<'idle' | 'uploading' | 'done'>('idle')
 
   useEffect(() => { wsRef.current = ws }, [ws])
@@ -75,12 +97,66 @@ export function Terminal({ visible, ws }: Props) {
     // Shift+Enter inserts a newline instead of submitting. xterm sends a plain
     // \r for it, the same as Enter, so send ESC+CR (Meta+Enter) instead, which
     // Claude Code reads as "new line" (what its /terminal-setup configures).
+    const send = (data: string) => wsRef.current?.send(JSON.stringify({ type: 'input', data }))
+    const replacePromptSel = () => {
+      const sel = promptSelRef.current
+      if (!sel || !term.hasSelection()) return false
+      send(clearPromptKeys(sel))
+      term.clearSelection()
+      promptSelRef.current = null
+      return true
+    }
+    term.onSelectionChange(() => { promptSelRef.current = null }) // a mouse selection replaces ours
+
     term.attachCustomKeyEventHandler((e) => {
-      if (e.key !== 'Enter' || !e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return true
-      if (e.type === 'keydown') wsRef.current?.send(JSON.stringify({ type: 'input', data: '\x1b\r' }))
-      e.preventDefault()
-      return false
+      if (e.key === 'Enter' && e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        if (e.type === 'keydown') send('\x1b\r')
+        e.preventDefault()
+        return false
+      }
+
+      // Cmd+A selects just the prompt in Claude's input box, not the whole
+      // scrollback (xterm's default, kept when there is no box on screen).
+      // Cmd+C then copies it as typed; Backspace, typing or pasting replaces it.
+      if (e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'a') {
+        if (e.type !== 'keydown') return false
+        const box = findPromptBox(screenRows(term), term.cols)
+        if (!box) return true
+        if (box.length) {
+          term.select(box.col, term.buffer.active.viewportY + box.row, box.length)
+          promptSelRef.current = box
+        } else {
+          term.clearSelection()
+        }
+        e.preventDefault()
+        return false
+      }
+
+      if (promptSelRef.current && e.type === 'keydown' && !e.metaKey && !e.ctrlKey && !['Shift', 'Alt', 'CapsLock'].includes(e.key)) {
+        if (e.key === 'Backspace' || e.key === 'Delete') {
+          replacePromptSel()
+          e.preventDefault()
+          return false
+        }
+        if (e.key.length === 1) replacePromptSel() // then xterm types the key
+        else promptSelRef.current = null // arrows etc. just drop the selection
+      }
+      return true
     })
+
+    // Copy the prompt as typed (xterm would copy the wrapped, indented screen
+    // rows); paste over it replaces it. Capture phase runs before xterm's own.
+    const el = containerRef.current
+    el.addEventListener('copy', (e) => {
+      const sel = promptSelRef.current
+      if (!sel || !term.hasSelection()) return
+      e.clipboardData?.setData('text/plain', sel.text)
+      e.preventDefault()
+      e.stopImmediatePropagation()
+    }, true)
+    el.addEventListener('paste', (e) => {
+      if (e.clipboardData?.getData('text/plain')) replacePromptSel()
+    }, true)
 
     const observer = new ResizeObserver(() => {
       fit.fit()
