@@ -43,6 +43,9 @@ const STATUS_TEXT: Record<SessionStatus, string> = {
 export type SidebarTab = 'live' | 'history' | 'prs' | 'notes' | 'meetings' | 'usage' | 'skills' | 'slack' | 'automations'
 // Tabs that show a list in the sidebar column; the others are full pages
 export const LIST_TABS: SidebarTab[] = ['live', 'history', 'prs', 'usage']
+// Board and Settings take the whole page, so the list column steps aside.
+export const listVisible = (tab: SidebarTab, viewMode: string) =>
+  LIST_TABS.includes(tab) && viewMode !== 'board' && viewMode !== 'settings'
 
 interface Props {
   tab: SidebarTab
@@ -861,10 +864,11 @@ export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSessionId])
 
+  const fullPage = viewMode === 'board' || viewMode === 'settings'
   const railItems: RailItem[] = [
-    { id: 'live', label: 'Live sessions', badge: orgLive.filter(s => s.status === 'waiting').length, onClick: () => { setTab('live'); if (activeSessionId) onAttachLive(activeSessionId) } },
-    { id: 'history', label: 'History', onClick: () => setTab('history') },
-    { id: 'prs', label: 'Pull requests', badge: actionablePrCount, badgeTone: 'red', onClick: () => setTab('prs') },
+    { id: 'live', label: 'Live sessions', badge: orgLive.filter(s => s.status === 'waiting').length, onClick: () => { setTab('live'); if (activeSessionId) onAttachLive(activeSessionId); else if (fullPage) onHome() } },
+    { id: 'history', label: 'History', onClick: () => { setTab('history'); if (fullPage) onHome() } },
+    { id: 'prs', label: 'Pull requests', badge: actionablePrCount, badgeTone: 'red', onClick: () => { setTab('prs'); if (fullPage) onHome() } },
     { id: 'board', label: 'Task board', onClick: onOpenBoard },
     { id: 'automations', label: 'Automations', badge: pipelines.filter(isRunning).length, badgeTone: 'gray', onClick: () => { setTab('automations'); onOpenAutomations() } },
     { id: 'meetings', label: 'Meetings', dot: recordingCount > 0, onClick: () => { setTab('meetings'); onOpenMeetingLibrary() } },
@@ -880,7 +884,7 @@ export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId,
   return (
     <div className="flex h-screen w-full">
     <AppRail items={railItems} active={railActive} onHome={onHome} />
-    <aside className={`${LIST_TABS.includes(tab) ? 'flex' : 'hidden'} flex-1 min-w-0 bg-gray-950 text-white flex-col h-screen`}>
+    <aside className={`${listVisible(tab, viewMode) ? 'flex' : 'hidden'} flex-1 min-w-0 bg-gray-950 text-white flex-col h-screen`}>
       {/* Header */}
       <div className="px-3 pt-4 pb-3 border-b border-gray-800/60">
         <div className="flex items-center justify-between">

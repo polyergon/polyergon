@@ -34,7 +34,7 @@ export function AppRail({ items, active, onHome }: { items: RailItem[]; active: 
         active === it.id ? 'bg-blue-500/15 text-white' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5'}`}>
       {active === it.id && <span className="absolute -left-2 top-2 bottom-2 w-[3px] rounded bg-blue-500" />}
       {it.id === 'record'
-        ? <span className="w-3 h-3 rounded-full bg-red-500" />
+        ? <span className="w-5 h-5 rounded-full border-[1.7px] border-current grid place-items-center"><span className="w-2 h-2 rounded-full bg-red-500" /></span>
         : <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round"><path d={ICONS[it.id]} /></svg>}
       {!!it.badge && (
         <span className={`absolute top-0.5 right-0.5 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-semibold leading-4 text-center ${

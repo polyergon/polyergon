@@ -2,7 +2,7 @@
 import { withOrg } from '@/lib/activeOrg'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import dynamic from 'next/dynamic'
-import { Sidebar, LIST_TABS, type SidebarTab } from './components/Sidebar'
+import { Sidebar, listVisible, type SidebarTab } from './components/Sidebar'
 
 // xterm.js uses `window`/`self` — must not run on the server
 const Terminal = dynamic(() => import('./components/Terminal').then(m => ({ default: m.Terminal })), { ssr: false })
@@ -94,7 +94,7 @@ export default function Home() {
   }, [])
   const [showDialog, setShowDialog] = useState(false)
   const [sideTab, setSideTab] = useState<SidebarTab>('live')
-  const listShown = LIST_TABS.includes(sideTab)
+  const listShown = listVisible(sideTab, view.mode)
   // Open-session tabs above the main area (live ids), kept across reloads
   const [openTabs, setOpenTabs] = useState<string[]>([])
   useEffect(() => { try { setOpenTabs(JSON.parse(localStorage.getItem('polyergon-open-tabs') ?? '[]')) } catch {} }, [])
