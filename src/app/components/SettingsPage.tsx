@@ -9,6 +9,7 @@ import { withOrg } from '@/lib/activeOrg'
 import { claudeLogin } from './SlackProblemBanner'
 import { setNotificationsEnabled } from '@/hooks/useDesktopNotifications'
 import { UpdatesForm } from './UpdatesSignup'
+import { readFonts, saveFonts, DEFAULT_FONTS, UI_FONTS, UI_SIZES, TERM_FONTS, TERM_SIZES, type FontPrefs } from '@/lib/fonts'
 
 const MIN_K = 100
 const MAX_K = 1000
@@ -53,6 +54,10 @@ export function SettingsPage({ onClose, guard, busy = 0 }: { onClose: () => void
     try { localStorage.setItem('theme', t) } catch {}
     document.documentElement.dataset.theme = t === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t
   }
+  const [fonts, setFontsState] = useState<FontPrefs>(DEFAULT_FONTS)
+  useEffect(() => { setFontsState(readFonts()) }, [])
+  function setFonts(p: Partial<FontPrefs>) { const next = { ...fonts, ...p }; setFontsState(next); saveFonts(next) }
+  const pill = (on: boolean) => `text-xs px-3 py-1.5 rounded border ${on ? 'border-blue-500 bg-blue-600 text-white' : 'border-gray-700 text-gray-300 hover:bg-gray-800'}`
   const [updatesEmail, setUpdatesEmail] = useState<string | undefined>()
   const [permission, setPermission] = useState<NotificationPermission | 'unsupported'>('unsupported')
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle')
@@ -241,14 +246,32 @@ export function SettingsPage({ onClose, guard, busy = 0 }: { onClose: () => void
         </Sec>
 
         <Sec id="appearance" title="Appearance" desc="Saved in this browser. The terminal stays dark.">
-          <div className="flex gap-2">
-            {(['dark', 'light', 'system'] as const).map(t => (
-              <button key={t} onClick={() => setTheme(t)}
-                className={`text-xs px-3 py-1.5 rounded border ${theme === t ? 'border-blue-500 bg-blue-600 text-white' : 'border-gray-700 text-gray-300 hover:bg-gray-800'}`}>
-                {t === 'dark' ? 'Dark' : t === 'light' ? 'Light' : 'Match my Mac'}
-              </button>
-            ))}
+          <div className="flex items-center gap-3">
+            <span className="w-28 text-xs text-gray-400">Theme</span>
+            <div className="flex flex-wrap gap-2">
+              {(['dark', 'light', 'system'] as const).map(t => (
+                <button key={t} onClick={() => setTheme(t)} className={pill(theme === t)}>
+                  {t === 'dark' ? 'Dark' : t === 'light' ? 'Light' : 'Match my Mac'}
+                </button>
+              ))}
+            </div>
           </div>
+          {([
+            ['Font', 'ui', UI_FONTS],
+            ['Text size', 'size', UI_SIZES],
+            ['Terminal font', 'term', TERM_FONTS],
+            ['Terminal size', 'termSize', TERM_SIZES],
+          ] as const).map(([label, key, opts]) => (
+            <div key={key} className="flex items-center gap-3">
+              <span className="w-28 text-xs text-gray-400">{label}</span>
+              <div className="flex flex-wrap gap-2">
+                {Object.entries(opts).map(([id, o]) => (
+                  <button key={id} onClick={() => setFonts({ [key]: id } as Partial<FontPrefs>)} className={pill(fonts[key] === id)}
+                    style={'css' in o ? { fontFamily: o.css } : undefined}>{o.label}</button>
+                ))}
+              </div>
+            </div>
+          ))}
         </Sec>
 
         <Sec id="power" title="Power" desc="Keep sessions and automations running when you step away.">

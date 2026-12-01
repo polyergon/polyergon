@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next'
 import './globals.css'
+import { FONTS_SCRIPT } from '@/lib/fonts'
 
 // Installable as an app (Chrome: ⋮ → Cast, save and share → Install page as app)
 export const metadata: Metadata = {
@@ -18,7 +19,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
   return (
     <html lang="en" className="dark" suppressHydrationWarning>
       {/* Before paint, so light mode doesn't flash dark. Choice lives in this browser (Settings → Appearance). */}
-      <head><script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} /></head>
+      <head><script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT + FONTS_SCRIPT }} /></head>
       <body className="bg-gray-950 text-white antialiased">{children}</body>
     </html>
   )

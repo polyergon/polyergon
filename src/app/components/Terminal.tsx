@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Terminal as XTerm } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
+import { terminalFont, FONTS_EVENT } from '@/lib/fonts'
 import { WebLinksAddon } from '@xterm/addon-web-links'
 import '@xterm/xterm/css/xterm.css'
 
@@ -49,8 +50,7 @@ export function Terminal({ visible, ws }: Props) {
 
     const term = new XTerm({
       theme: { background: '#111827', foreground: '#f3f4f6', cursor: '#60a5fa' },
-      fontFamily: 'Menlo, Monaco, "Courier New", monospace',
-      fontSize: 13,
+      ...terminalFont(),
       cursorBlink: true,
     })
     const fit = new FitAddon()
@@ -92,6 +92,20 @@ export function Terminal({ visible, ws }: Props) {
     observer.observe(containerRef.current)
     observerRef.current = observer
   }, [visible])
+
+  // Settings → Appearance changed the terminal font: refit and tell the PTY the new size
+  useEffect(() => {
+    function onFonts() {
+      const term = xtermRef.current
+      if (!term) return
+      Object.assign(term.options, terminalFont())
+      fitRef.current?.fit()
+      const s = wsRef.current
+      if (s?.readyState === WebSocket.OPEN) s.send(JSON.stringify({ type: 'resize', cols: term.cols, rows: term.rows }))
+    }
+    window.addEventListener(FONTS_EVENT, onFonts)
+    return () => window.removeEventListener(FONTS_EVENT, onFonts)
+  }, [])
 
   // Tear down the terminal only when the component itself unmounts.
   useEffect(() => {
