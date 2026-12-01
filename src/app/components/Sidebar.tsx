@@ -1,7 +1,8 @@
 'use client'
 import { AppRail, type RailItem } from './AppRail'
 import { withOrg } from '@/lib/activeOrg'
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useLayoutEffect, useRef } from 'react'
+import { createPortal } from 'react-dom'
 import type { SessionSummary } from '@/lib/sessionStore'
 import type { SessionFolders } from '@/lib/sessionFolderStore'
 import type { LiveSessionInfo, SessionStatus } from '@/hooks/useTerminal'
@@ -14,20 +15,13 @@ import { findDueReminder } from '@/lib/reminders'
 import { OrgsDialog } from './OrgsDialog'
 import { SETTINGS_CHANGED_EVENT } from '@/hooks/useDesktopNotifications'
 import type { Pipeline } from '@/lib/pipelines'
-import { pipelineSummary, isRunning, prSteps, preprSteps, shortPr } from '@/lib/pipelineView'
+import { pipelineSummary, isRunning } from '@/lib/pipelineView'
 import type { Org } from '@/lib/orgRegistry'
 import type { Meeting } from '@/lib/meetingStore'
 import type { UsageReport, OrgUsage } from '@/lib/usageStore'
 import { notificationsEnabled } from '@/hooks/useDesktopNotifications'
 
 // Session status: blue = working, green dot + label = needs you, gray = idle.
-// Only the dot and label are green; borders and badges stay neutral so the list isn't all green.
-const STATUS_BORDER: Record<SessionStatus, string> = {
-  thinking: 'border-l-blue-400',
-  waiting:  'border-l-gray-700',
-  idle:     'border-l-gray-700',
-}
-
 const STATUS_DOT: Record<SessionStatus, string> = {
   thinking: 'border-2 border-blue-400 border-t-transparent animate-spin motion-reduce:animate-none',
   waiting:  'bg-emerald-400',
@@ -329,31 +323,7 @@ function LiveSessionCard({ s, isActive, sessionNames, historySessions, cost, con
 }) {
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
-  const [copied, setCopied] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
-
-  function copySessionId(e: React.MouseEvent) {
-    e.stopPropagation()
-    const id = s.claudeSessionId
-    if (!id) return
-    const done = () => { setCopied(true); setTimeout(() => setCopied(false), 1200) }
-    // navigator.clipboard can reject (page not focused / permission) — fall back
-    // to a hidden textarea + execCommand so copy still works.
-    const fallback = () => {
-      try {
-        const ta = document.createElement('textarea')
-        ta.value = id; ta.style.position = 'fixed'; ta.style.opacity = '0'
-        document.body.appendChild(ta); ta.focus(); ta.select()
-        document.execCommand('copy'); document.body.removeChild(ta)
-        done()
-      } catch {}
-    }
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(id).then(done).catch(fallback)
-    } else {
-      fallback()
-    }
-  }
 
   const savedName = sessionNames[s.id] ?? (s.claudeSessionId ? sessionNames[s.claudeSessionId] : undefined)
   const baseTitle = getLiveSessionTitle(s, sessionNames, historySessions)
@@ -380,226 +350,130 @@ function LiveSessionCard({ s, isActive, sessionNames, historySessions, cost, con
     onRenameLive(s.id, trimmed)
   }
 
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
+  const openMenu = (e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); setMenu({ x: e.clientX, y: e.clientY }) }
+  const hasRepo = !!(s.gitRoot || s.prUrl || pipeline?.prs.length)
+  const ctxMax = compactAt ?? CTX_RED
+  const ctxLevel = !contextTokens ? 0 : contextTokens >= ctxMax ? 2 : contextTokens >= ctxMax * 0.8 ? 1 : 0
+  const auto = pipeline && pipeline.phase !== 'stopped' ? pipeline : null
+  const autoTone = !auto ? '' : auto.phase === 'done' || auto.prs.some(t => t.state === 'ready') ? 'bg-emerald-500/15 text-emerald-300'
+    : auto.phase === 'needs-you' || auto.prs.some(t => t.state === 'needs-you') ? 'bg-amber-500/15 text-amber-300' : 'bg-blue-500/15 text-blue-300'
+  const stop = (fn: () => void) => (e: React.MouseEvent) => { e.stopPropagation(); fn() }
+  const menuItems: MenuEntry[] = [
+    { label: 'Rename', run: () => { setDraft(savedName ?? s.cwd.split('/').at(-1) ?? s.cwd); setEditing(true); setTimeout(() => inputRef.current?.focus(), 0) } },
+    ...(hasRepo ? [{ label: '± Review changes', run: () => onReview(s.id) }] : []),
+    { label: isRunning(pipeline) ? '⚡ Open automation' : '⚡ Ship it…', run: () => onAutomate(s.id) },
+    ...(s.status === 'idle' && s.claudeSessionId ? [{ label: 'Resume', run: () => onResume(s.id) }] : []),
+    ...(s.status === 'waiting' && ctxLevel > 0 ? [{ label: 'Compact context', hint: fmtCtx(contextTokens ?? 0), run: () => onCompact(s.id) }] : []),
+    s.rc ? { label: 'Turn Remote Control off', run: () => onSetRemote(s.id, false) } : { label: '📱 Continue on phone', run: () => onSetRemote(s.id, true) },
+    ...(s.claudeSessionId ? [{ label: 'Copy session ID', run: () => { navigator.clipboard?.writeText(s.claudeSessionId!).catch(() => {}) } }] : []),
+    ...(onMoveToFolder ? ['sep' as const, { header: 'Move to folder' },
+      ...(folders ?? []).map(f => ({ label: f.name, checked: folderId === f.id, run: () => onMoveToFolder(s.id, f.id) })),
+      ...(folderId ? [{ label: 'No folder', run: () => onMoveToFolder(s.id, null) }] : []),
+      { label: '＋ New folder', run: () => onMoveToFolder(s.id, '__new') }] : []),
+    'sep',
+    { label: 'Archive', hint: 'stops it, keeps history', run: () => onKillLive(s.id) },
+    ...(s.worktree ? [{ label: 'Remove worktree', danger: true, run: () => { if (window.confirm(`Remove the worktree for branch ${s.worktree!.branch}? The session stops and its folder is deleted. The branch and any commits stay. Uncommitted changes block this.`)) onRemoveWorktree(s.id) } }] : []),
+    { label: 'Delete', danger: true, run: () => { if (window.confirm(`Delete "${title}"? It moves to a trash folder (not permanently gone), but stops the live process and disappears from both Live and History.`)) onDeleteLive(s.id, s.claudeSessionId) } },
+  ]
+
   return (
     <div
-      className={`group/live rounded-lg border-l-2 cursor-pointer ${STATUS_BORDER[s.status]} transition-all ${isActive ? 'bg-gray-800 shadow-sm' : 'bg-gray-900 hover:bg-gray-800/70'}`}
+      className={`group/live rounded-md px-2 py-1.5 cursor-pointer transition-colors ${isActive ? 'bg-blue-500/15' : 'hover:bg-white/5'}`}
       onClick={() => onAttachLive(s.id)}
+      onContextMenu={openMenu}
     >
-      <div className="px-3 py-2.5 min-w-0">
-        {/* Title row: status dot + name + rename */}
-        <div className="flex items-center gap-2 min-w-0">
-          <span className={`w-2 h-2 rounded-full flex-shrink-0 ${STATUS_DOT[s.status]}`} />
-          {editing ? (
-            <input
-              ref={inputRef}
-              value={draft}
-              onChange={e => setDraft(e.target.value)}
-              onBlur={commit}
-              onKeyDown={e => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') setEditing(false) }}
-              onClick={e => e.stopPropagation()}
-              className="bg-gray-700 text-white rounded px-1 outline-none flex-1 text-sm min-w-0"
-              autoFocus
-            />
-          ) : (
-            <span
-              className="text-sm text-gray-100 font-medium truncate flex-1"
-              onDoubleClick={startEdit}
-              title={title}
-            >{title}</span>
-          )}
-          {!editing && (
-            <button
-              onClick={startEdit}
-              className="opacity-0 group-hover/live:opacity-100 text-gray-600 hover:text-gray-300 text-xs flex-shrink-0"
-              title="Rename"
-            >✎</button>
-          )}
-          {(
-            <button
-              onClick={e => { e.stopPropagation(); onAutomate(s.id) }}
-              className={`text-xs flex-shrink-0 ${isRunning(pipeline) ? 'text-blue-400' : 'opacity-0 group-hover/live:opacity-100 text-gray-500 hover:text-yellow-300'}`}
-              title="Automate: open a PR, post for review, handle feedback and CI"
-            >⚡</button>
-          )}
-          {s.rc && s.rcUrl ? (
-            <a
-              href={s.rcUrl}
-              target="_blank"
-              rel="noreferrer"
-              onClick={e => e.stopPropagation()}
-              className="text-xs flex-shrink-0"
-              title="Remote Control ON — open on your phone / claude.ai/code. Hover actions → Remote off."
-            >📱</a>
-          ) : s.rc ? (
-            <span className="text-xs flex-shrink-0 opacity-40 animate-pulse" title="Remote Control pairing…">📱</span>
-          ) : (
-            <button
-              onClick={e => { e.stopPropagation(); onSetRemote(s.id, true) }}
-              className="opacity-0 group-hover/live:opacity-100 text-xs flex-shrink-0 grayscale hover:grayscale-0"
-              title="Enable Remote Control for this session (continue from your phone)"
-            >📱</button>
-          )}
-        </div>
-
-        {pipeline && pipeline.phase !== 'stopped' && pipeline.prs.length === 0 && (
-          <button onClick={e => { e.stopPropagation(); onAutomate(s.id) }} title={`Automation: ${preprSteps(pipeline)[0].label}. Click to open.`}
-            className="mt-1.5 ml-4 flex items-center gap-1.5 text-[10px] text-gray-400 hover:text-gray-200">
-            <span className="text-yellow-300">⚡</span>
-            <span className="flex items-center">
-              {preprSteps(pipeline).map((st, i) => (
-                <span key={st.label} className="flex items-center">
-                  {i > 0 && <span className="w-2 h-px bg-gray-700" />}
-                  <span className={`w-1.5 h-1.5 rounded-full ${st.current ? (pipeline.suggestion ? 'bg-amber-400 animate-pulse' : 'bg-blue-400 animate-pulse') : 'bg-gray-700'}`} />
-                </span>
-              ))}
-            </span>
-            <span className="truncate">{preprSteps(pipeline)[0].label}</span>
-          </button>
+      <div className="flex items-center gap-2 min-w-0">
+        <span className={`w-2 h-2 rounded-full flex-shrink-0 ${STATUS_DOT[s.status]}`} />
+        {editing ? (
+          <input
+            ref={inputRef}
+            value={draft}
+            onChange={e => setDraft(e.target.value)}
+            onBlur={commit}
+            onKeyDown={e => { if (e.key === 'Enter') commit(); if (e.key === 'Escape') setEditing(false) }}
+            onClick={e => e.stopPropagation()}
+            className="bg-gray-700 text-white rounded px-1 outline-none flex-1 text-sm min-w-0"
+            autoFocus
+          />
+        ) : (
+          <span className="text-[13px] text-gray-100 truncate flex-1" onDoubleClick={startEdit} title={title}>{title}</span>
         )}
-        {pipeline && pipeline.phase !== 'stopped' && pipeline.prs.length > 0 && (
-          <div onClick={e => { e.stopPropagation(); onAutomate(s.id) }} className="mt-1.5 ml-4 space-y-1 cursor-pointer" title="Open automation">
-            {pipeline.prs.slice(0, 3).map(t => (
-              <div key={t.url} className="flex items-center gap-1.5 text-[10px] text-gray-400">
-                <span className="tabular-nums w-14 truncate">{shortPr(t.url).split('/').at(-1)}</span>
-                <span className="flex items-center">
-                  {prSteps(t, !!pipeline.config.slackChannel).map((st, i) => (
-                    <span key={st.label} className="flex items-center" title={st.label}>
-                      {i > 0 && <span className={`w-2 h-px ${st.done || st.current ? 'bg-blue-500/70' : 'bg-gray-700'}`} />}
-                      <span className={`w-1.5 h-1.5 rounded-full ${st.done ? 'bg-emerald-400' : st.current ? 'bg-blue-400 animate-pulse' : 'bg-gray-700'}`} />
-                    </span>
-                  ))}
-                </span>
-                <span className="flex -space-x-1 ml-1">
-                  {[...(t.view?.reviews ?? []).map(r => ({ who: r.login, c: r.state === 'APPROVED' ? 'bg-emerald-600' : r.state === 'CHANGES_REQUESTED' ? 'bg-red-600' : 'bg-gray-600' })),
-                    ...(t.view?.requested ?? []).map(r => ({ who: r, c: 'bg-gray-800 ring-gray-600' }))].slice(0, 4).map(r => (
-                    <span key={r.who} title={r.who} className={`w-3.5 h-3.5 rounded-full ring-1 ring-gray-900 text-[8px] leading-[14px] text-center text-white uppercase ${r.c}`}>{r.who[0]}</span>
-                  ))}
-                </span>
-                {t.view?.checks === 'failing' && <span className="text-red-400" title="CI failing">✗ CI</span>}
-              </div>
-            ))}
-          </div>
+        {s.rc && (s.rcUrl
+          ? <a href={s.rcUrl} target="_blank" rel="noreferrer" onClick={e => e.stopPropagation()} className="text-[11px] flex-shrink-0" title="Remote Control is on: open on your phone or claude.ai/code">📱</a>
+          : <span className="text-[11px] flex-shrink-0 opacity-40 animate-pulse" title="Remote Control pairing…">📱</span>)}
+        {hasRepo && (
+          <button onClick={stop(() => onReview(s.id))} title="Review changes"
+            className="hidden group-hover/live:block flex-shrink-0 text-gray-500 hover:text-white font-mono text-xs leading-none">±</button>
         )}
-
-        {pipeline && pipeline.phase !== 'stopped' && (
-          <button onClick={e => { e.stopPropagation(); onAutomate(s.id) }}
-            className={`mt-1.5 ml-4 text-[11px] px-1.5 py-0.5 rounded ${pipeline.phase === 'done' || pipeline.prs.some(t => t.state === 'ready') ? 'bg-emerald-500/15 text-emerald-300' : pipeline.phase === 'needs-you' || pipeline.prs.some(t => t.state === 'needs-you') ? 'bg-amber-500/15 text-amber-300' : 'bg-blue-500/15 text-blue-300'}`}>
-            ⚡ {pipelineSummary(pipeline)}
-          </button>
-        )}
-        {!!(s.gitRoot || s.prUrl || pipeline?.prs.length) && (
-          <button onClick={e => { e.stopPropagation(); onReview(s.id) }}
-            className="mt-1.5 ml-4 flex items-center gap-1 text-[11px] px-1.5 py-0.5 rounded border border-gray-700/80 text-gray-300 hover:bg-gray-800 hover:text-white"
-            title="See what this session changed, comment on lines, then send feedback or approve">
-            <span className="font-mono">±</span> Review changes
-          </button>
-        )}
-
-        {/* Meta row: status text · folder · time · cost · org */}
-        <div className="flex items-center gap-1.5 mt-1.5 pl-4 text-[11px] min-w-0">
-          {s.limitResetAt
-            ? <span className="flex-shrink-0 font-medium text-amber-300" title="Claude's usage limit was reached. Polyergon sends &quot;continue&quot; a minute after it resets.">limit · resumes {new Date(s.limitResetAt + 60_000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-            : s.stalledSince && s.status === 'thinking'
-              ? <span className="flex-shrink-0 font-medium text-amber-300" title="Says it's working, but nothing has changed for a while. Open it to check.">stalled {Math.round((Date.now() - s.stalledSince) / 60_000)}m</span>
-              : <span className={`flex-shrink-0 font-medium ${STATUS_TEXT[s.status]}`}>{STATUS_LABEL[s.status]}</span>}
-          {s.worktree
-            ? <><span className="text-gray-700">·</span><span className="truncate text-gray-400" title={`Own worktree of ${s.worktree.repo} on branch ${s.worktree.branch}`}>⑂ {s.worktree.branch.replace(/^polyergon\//, '')}</span></>
-            : folderLabel && <><span className="text-gray-700">·</span><span className="truncate text-gray-500">{folderLabel}</span></>}
-          {time && <><span className="text-gray-700">·</span><span className="flex-shrink-0 text-gray-600">{time}</span></>}
-        </div>
-
-        {/* Stats row: cost pill + context meter (fills toward auto-compact, or 600k when it's off) */}
-        {((cost !== undefined && cost > 0) || (!!contextTokens && contextTokens > 0)) && (() => {
-          const max = compactAt ?? CTX_RED
-          const level = !contextTokens ? 0 : contextTokens >= max ? 2 : contextTokens >= max * 0.8 ? 1 : 0
-          return (
-            <div className="flex items-center gap-2 mt-1.5 pl-4 text-[11px]">
-              {cost !== undefined && cost > 0 && (
-                <span className="flex-shrink-0 px-1.5 py-px rounded bg-gray-800 text-gray-300 font-medium tabular-nums" title="Estimated API-equivalent cost of this session">{fmtCost(cost)}</span>
-              )}
-              {!!contextTokens && contextTokens > 0 && (
-                <span className="flex items-center gap-1.5 flex-1 min-w-0"
-                  title={compactAt
-                    ? `Context on last turn: ${contextTokens.toLocaleString()} tokens. Auto-compact runs at ${fmtCtx(compactAt)} (Settings).`
-                    : `Context on last turn: ${contextTokens.toLocaleString()} tokens. Auto-compact is off. Quality drops past ~600k; compact it.`}>
-                  <span className="flex-1 h-1 rounded-full bg-gray-800 overflow-hidden max-w-[90px]">
-                    <span className={`block h-full rounded-full ${level === 2 ? 'bg-red-400' : level === 1 ? 'bg-amber-400' : 'bg-gray-500'}`}
-                      style={{ width: `${Math.min(100, Math.max(4, (contextTokens / max) * 100))}%` }} />
-                  </span>
-                  <span className={`flex-shrink-0 tabular-nums ${level === 2 ? 'text-red-300' : level === 1 ? 'text-amber-300' : 'text-gray-500'}`}>{fmtCtx(contextTokens)} / {fmtCtx(max)}</span>
-                </span>
-              )}
-            </div>
-          )
-        })()}
-
-        {/* Hover actions — collapsed to zero height until hover */}
-        <div className="flex items-center gap-3 pl-4 max-h-0 opacity-0 overflow-hidden group-hover/live:max-h-8 group-hover/live:opacity-100 group-hover/live:mt-2 transition-all duration-150">
-          {s.status === 'waiting' && !!contextTokens && contextTokens >= (compactAt ? compactAt * 0.8 : CTX_WARN) && (
-            <button
-              onClick={e => { e.stopPropagation(); onCompact(s.id) }}
-              className="text-[11px] text-amber-400 hover:text-amber-200 font-medium"
-              title="Send /compact — summarizes the conversation to shrink context (cuts cache cost, restores quality)"
-            >Compact</button>
-          )}
-          {s.claudeSessionId && (
-            <button
-              onClick={copySessionId}
-              className={`text-[11px] ${copied ? 'text-emerald-400' : 'text-gray-500 hover:text-gray-200'}`}
-              title="Copy this session's ID (for resuming it elsewhere)"
-            >{copied ? '✓ Copied' : 'Copy ID'}</button>
-          )}
-          {s.rc && (
-            <button
-              onClick={e => { e.stopPropagation(); onSetRemote(s.id, false) }}
-              className="text-[11px] text-gray-500 hover:text-gray-200"
-              title="Turn Remote Control off for this session"
-            >Remote off</button>
-          )}
-          {s.status === 'idle' && s.claudeSessionId && (
-            <button
-              onClick={e => { e.stopPropagation(); onResume(s.id) }}
-              className="text-[11px] text-blue-500 hover:text-blue-300"
-            >Resume</button>
-          )}
-          {onMoveToFolder && (
-            <select
-              value={folderId ?? ''}
-              onClick={e => e.stopPropagation()}
-              onChange={e => onMoveToFolder(s.id, e.target.value || null)}
-              className="text-[11px] bg-transparent text-gray-500 hover:text-gray-200 outline-none cursor-pointer max-w-[7rem] truncate"
-              title="Put this session in a folder"
-            >
-              <option value="" className="bg-gray-900">{folderId ? 'No folder' : '📁 Folder…'}</option>
-              {(folders ?? []).map(f => <option key={f.id} value={f.id} className="bg-gray-900">📁 {f.name}</option>)}
-              <option value="__new" className="bg-gray-900">＋ New folder</option>
-            </select>
-          )}
-          <button
-            onClick={e => { e.stopPropagation(); onKillLive(s.id) }}
-            className="text-[11px] text-gray-500 hover:text-red-400 ml-auto"
-            title="Stops the live process. The conversation itself isn't deleted — it stays available in the History tab."
-          >Archive</button>
-          {s.worktree && (
-            <button
-              onClick={e => { e.stopPropagation(); if (window.confirm(`Remove the worktree for branch ${s.worktree!.branch}? The session stops and its folder is deleted. The branch and any commits stay. Uncommitted changes block this.`)) onRemoveWorktree(s.id) }}
-              className="text-[11px] text-gray-500 hover:text-red-400"
-              title="Stop the session and delete its worktree folder. The branch and its commits are kept."
-            >Remove worktree</button>
-          )}
-          <button
-            onClick={e => {
-              e.stopPropagation()
-              if (window.confirm(`Delete "${title}"? It moves to a trash folder (not permanently gone), but stops the live process and disappears from both Live and History.`)) {
-                onDeleteLive(s.id, s.claudeSessionId)
-              }
-            }}
-            className="text-[11px] text-gray-500 hover:text-red-500"
-            title="Stops the live process and moves the conversation to a trash folder — no longer shown in Live/History, but recoverable."
-          >Delete</button>
-        </div>
+        <span className="text-[11px] text-gray-600 tabular-nums flex-shrink-0 group-hover/live:hidden">{time}</span>
+        <button onClick={openMenu} title="More (or right-click)" aria-label="More actions"
+          className="hidden group-hover/live:block flex-shrink-0 text-gray-500 hover:text-white text-sm leading-none px-0.5">⋯</button>
       </div>
+
+      <div className="flex items-center gap-1.5 mt-0.5 pl-4 text-[11px] min-w-0">
+        {s.limitResetAt
+          ? <span className="flex-shrink-0 text-amber-300" title="Claude's usage limit was reached. Polyergon sends &quot;continue&quot; a minute after it resets.">limit · resumes {new Date(s.limitResetAt + 60_000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
+          : s.stalledSince && s.status === 'thinking'
+            ? <span className="flex-shrink-0 text-amber-300" title="Says it's working, but nothing has changed for a while. Open it to check.">stalled {Math.round((Date.now() - s.stalledSince) / 60_000)}m</span>
+            : <span className={`flex-shrink-0 ${STATUS_TEXT[s.status]}`}>{STATUS_LABEL[s.status]}</span>}
+        {s.worktree
+          ? <span className="truncate text-gray-500" title={`Own worktree of ${s.worktree.repo} on branch ${s.worktree.branch}`}>· ⑂ {s.worktree.branch.replace(/^polyergon\//, '')}</span>
+          : folderLabel && <span className="truncate text-gray-500">· {folderLabel}</span>}
+        {ctxLevel > 0 && (
+          <span className={`ml-auto flex-shrink-0 tabular-nums ${ctxLevel === 2 ? 'text-red-300' : 'text-amber-300'}`}
+            title={`Context: ${contextTokens!.toLocaleString()} tokens of ${fmtCtx(ctxMax)}. Right-click → Compact context.`}>{fmtCtx(contextTokens!)}</span>
+        )}
+        {cost !== undefined && cost > 0 && (
+          <span className={`${ctxLevel > 0 ? '' : 'ml-auto'} flex-shrink-0 text-gray-500 tabular-nums`} title="Estimated API-equivalent cost of this session">{fmtCost(cost)}</span>
+        )}
+      </div>
+
+      {auto && (
+        <button onClick={stop(() => onAutomate(s.id))} title="Open automation"
+          className={`mt-1 ml-4 max-w-[calc(100%-1rem)] truncate text-[11px] px-1.5 py-0.5 rounded ${autoTone}`}>
+          ⚡ {pipelineSummary(auto)}
+        </button>
+      )}
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems} onClose={() => setMenu(null)} />}
     </div>
+  )
+}
+
+type MenuEntry = 'sep' | { header: string } | { label: string; run: () => void; hint?: string; danger?: boolean; checked?: boolean }
+
+// Right-click menu, rendered in a portal and kept inside the window
+function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: MenuEntry[]; onClose: () => void }) {
+  const ref = useRef<HTMLDivElement>(null)
+  const [pos, setPos] = useState({ x, y })
+  useLayoutEffect(() => {
+    const r = ref.current!.getBoundingClientRect()
+    setPos({ x: Math.max(8, Math.min(x, window.innerWidth - r.width - 8)), y: Math.max(8, Math.min(y, window.innerHeight - r.height - 8)) })
+  }, [x, y])
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose() }
+    window.addEventListener('mousedown', onClose)
+    window.addEventListener('keydown', key)
+    window.addEventListener('blur', onClose)
+    window.addEventListener('resize', onClose)
+    return () => { window.removeEventListener('mousedown', onClose); window.removeEventListener('keydown', key); window.removeEventListener('blur', onClose); window.removeEventListener('resize', onClose) }
+  }, [onClose])
+  return createPortal(
+    <div ref={ref} role="menu" style={{ left: pos.x, top: pos.y }}
+      onMouseDown={e => e.stopPropagation()} onClick={e => e.stopPropagation()} onContextMenu={e => { e.preventDefault(); e.stopPropagation() }}
+      className="fixed z-[70] min-w-[210px] max-h-[80vh] overflow-y-auto rounded-lg border border-gray-700 bg-gray-900/95 backdrop-blur p-1 shadow-2xl text-[13px]">
+      {items.map((it, i) => it === 'sep'
+        ? <div key={i} className="my-1 border-t border-gray-800" />
+        : 'header' in it
+          ? <div key={i} className="px-2.5 pt-1 pb-0.5 text-[10px] uppercase tracking-wide text-gray-500">{it.header}</div>
+          : <button key={i} role="menuitem" onClick={() => { onClose(); it.run() }}
+              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-left ${it.danger ? 'text-red-300 hover:bg-red-600 hover:text-white' : 'text-gray-200 hover:bg-blue-600 hover:text-white'}`}>
+              <span className="w-3 text-[11px]">{it.checked ? '✓' : ''}</span>
+              <span className="flex-1 truncate">{it.label}</span>
+              {it.hint && <span className="text-[11px] opacity-60">{it.hint}</span>}
+            </button>)}
+    </div>,
+    document.body,
   )
 }
 
@@ -1105,7 +979,7 @@ export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId,
           )}
           {orderedLive.length === 0 && orgFolders.length === 0
             ? <p className="text-xs text-gray-600 text-center mt-8">No active sessions</p>
-            : <div className="flex flex-col gap-1.5">
+            : <div className="flex flex-col gap-0.5">
                 {orgFolders.map(f => {
                   const items = orderedLive.filter(s => folderOf(s.id) === f.id)
                   if (search && !items.length) return null
@@ -1149,8 +1023,8 @@ export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId,
                         >✕</button>
                       </div>
                       {open && (
-                        <div className="flex flex-col gap-1.5 mt-1.5 ml-2 pl-2 border-l border-gray-800">
-                          {items.length ? items.map(renderLive) : <p className="text-[11px] text-gray-600 px-1 py-1">Drag sessions here, use Folder on a session, or ＋ to start one here.</p>}
+                        <div className="flex flex-col gap-0.5 mt-0.5 ml-2 pl-1.5 border-l border-gray-800">
+                          {items.length ? items.map(renderLive) : <p className="text-[11px] text-gray-600 px-1 py-1">Drag sessions here, right-click a session → Move to folder, or ＋ to start one here.</p>}
                         </div>
                       )}
                     </div>
