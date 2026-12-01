@@ -169,7 +169,7 @@ function SessionsScene({ dialog }: { dialog: boolean }) {
         onSelectHistory={noop} onDeleteSession={noop} inbox={null} inboxLoading={false} inboxRefreshing={false} onRefreshInbox={noop}
         onOpenPrDashboard={noop} meetings={[]} selectedMeetingId={null} onSelectMeeting={noop} onRecordMeeting={noop}
         onOpenMeetingLibrary={noop} pipelines={[pipeline]} onOrgsChanged={noop} onRenameLive={noop} notes={[]} setNotes={noop}
-        onOpenNotes={noop} onOpenSkills={noop} onOpenSettings={noop} onOpenBoard={noop} onOpenAutomations={noop} onHome={noop}
+        onOpenNotes={noop} onOpenSkills={noop} onOpenSettings={noop} onOpenBoard={noop} onOpenAgents={noop} onOpenAutomations={noop} onHome={noop}
         selectedNoteId={null} selectedSkill={null} skillsVersion={0} onAutomate={noop} usage={null} onOpenUsage={noop} />
       </div>
       <div className="flex-1 relative bg-[#111827]">

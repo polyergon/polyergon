@@ -12,7 +12,8 @@ import { liveSessionStore, LiveSessionStore } from './src/lib/liveSessionStore'
 import { transcriptOf } from './src/lib/sessionPrs'
 import { forkTranscript } from './src/lib/fork'
 import { listSubagents, subagentsDir } from './src/lib/subagents'
-import { spawnSession, writeToSession, submitLine, sendWhenReady, isRunning, resizeSession, killSession, onOutput, onStatusChange, onAnyStatusChange, onExitCommand, setWaker, lastOutputAt, onAnyPrUrlChange, onAnyRcUrlChange, onAnySessionId, getSerializedScreen, getLastKnownSize, findSessionIdSince } from './src/lib/ptyManager'
+import { spawnSession, writeToSession, submitLine, sendWhenReady, isRunning, resizeSession, killSession, onOutput, onStatusChange, onAnyStatusChange, onExitCommand, setWaker, lastOutputAt, onAnyPrUrlChange, onAnyRcUrlChange, onAnySessionId, getSerializedScreen, getLastKnownSize, findSessionIdSince, screenText } from './src/lib/ptyManager'
+import { parseScreenQuestion, activityLine, decisionKind } from './src/lib/screenQuestion'
 import { orgRegistry, DEFAULT_ORG_ID } from './src/lib/orgRegistry'
 import { DEFAULT_BACKEND, availableBackends, getBackend } from './src/lib/backends'
 import { meetingManager } from './src/lib/meetingManager'
@@ -571,6 +572,21 @@ app.prepare().then(async () => {
           if (!isRunning(msg.id as string)) slackWatchers.wake(msg.id as string) // stopped session: resume, then send
           sendWhenReady(msg.id as string, text, 3 * 60 * 60_000)
         }
+
+      } else if (msg.type === 'peek') {
+        // Agents view: what every running session is doing or asking, read off its screen
+        const items = liveSessionStore.list().filter(s => isRunning(s.id) && s.status !== 'idle').map(s => {
+          const screen = screenText(s.id, 40)
+          const question = s.status === 'waiting' ? parseScreenQuestion(screen) : null
+          return { id: s.id, status: s.status, since: lastOutputAt.get(s.id) ?? s.createdAt, activity: activityLine(screen),
+            question, kind: s.status === 'waiting' ? decisionKind(question) : null }
+        })
+        send({ type: 'peek', items })
+
+      } else if (msg.type === 'answer-menu') {
+        // Decisions inbox: pick option N of the menu on that session's screen
+        const target = msg.sessionId as string, n = String(msg.n ?? '')
+        if (/^[1-9]$/.test(n) && liveSessionStore.get(target)?.status === 'waiting') writeToSession(target, n)
 
       } else if (msg.type === 'input') {
         if (currentSessionId) writeToSession(currentSessionId, msg.data as string)

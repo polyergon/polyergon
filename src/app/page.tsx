@@ -22,6 +22,7 @@ import '@/hooks/useInstallPrompt' // start listening for Chrome's install offer 
 import { PipelinePage } from './components/PipelinePage'
 import { DiffPage } from './components/DiffPage'
 import { TaskBoard } from './components/TaskBoard'
+import { AgentsView } from './components/AgentsView'
 import { useSlackWatchers } from '@/hooks/useSlackWatchers'
 import type { SlackWatcher } from '@/lib/slackWatchers'
 import { setActiveOrg } from '@/lib/activeOrg'
@@ -47,7 +48,7 @@ const MIN_SIDEBAR = 160
 const MAX_SIDEBAR = 600
 const DEFAULT_SIDEBAR = 288 // w-72
 
-type View = { mode: 'empty' } | { mode: 'live' } | { mode: 'meeting'; meetingId: string } | { mode: 'prdash' } | { mode: 'usagedash' } | { mode: 'meetinglib' } | { mode: 'skills'; name: string | null } | { mode: 'notes'; id: string | null } | { mode: 'slack' } | { mode: 'automations' } | { mode: 'settings' } | { mode: 'pipeline'; liveId: string } | { mode: 'diff'; liveId: string } | { mode: 'board' }
+type View = { mode: 'empty' } | { mode: 'live' } | { mode: 'meeting'; meetingId: string } | { mode: 'prdash' } | { mode: 'usagedash' } | { mode: 'meetinglib' } | { mode: 'skills'; name: string | null } | { mode: 'notes'; id: string | null } | { mode: 'slack' } | { mode: 'automations' } | { mode: 'settings' } | { mode: 'pipeline'; liveId: string } | { mode: 'diff'; liveId: string } | { mode: 'board' } | { mode: 'agents' }
 
 export default function Home() {
   const { sessions, loading, deleteSession, refresh: refreshSessions } = useSessions()
@@ -384,6 +385,7 @@ export default function Home() {
       { id: 'notes', group: 'Actions', label: 'Open notes', run: () => setView({ mode: 'notes', id: null }) },
       { id: 'settings', group: 'Actions', label: 'Open settings', run: () => setView({ mode: 'settings' }) },
       { id: 'board', group: 'Actions', label: 'Open task board', run: () => setView({ mode: 'board' }) },
+      { id: 'agents', group: 'Actions', label: 'Open agents and decisions', run: () => setView({ mode: 'agents' }) },
       { id: 'skills', group: 'Actions', label: 'Open skills', run: () => setView({ mode: 'skills', name: null }) },
       { id: 'usage', group: 'Actions', label: 'Open usage', run: () => setView({ mode: 'usagedash' }) },
       { id: 'prs', group: 'Actions', label: 'Open PR dashboard', run: () => setView({ mode: 'prdash' }) },
@@ -449,6 +451,7 @@ export default function Home() {
           onOpenSkills={name => setView({ mode: 'skills', name })}
           onOpenSettings={() => setView({ mode: 'settings' })}
           onOpenBoard={() => setView({ mode: 'board' })}
+          onOpenAgents={() => setView({ mode: 'agents' })}
           onOpenSlack={slackOn ? () => setView({ mode: 'slack' }) : undefined}
           onOpenAutomations={() => setView({ mode: 'automations' })}
           onHome={() => setView({ mode: 'empty' })}
@@ -560,6 +563,12 @@ export default function Home() {
             onRemove={removePipeline}
             onReopenPr={(id, liveId, url) => removePipelinePr(id, liveId, url, true)}
           />
+        )}
+
+        {view.mode === 'agents' && (
+          <AgentsView ws={ws} nameOf={liveName} ids={orgLive.map(s => s.id)}
+            folderOf={id => { const s = liveSessions.find(x => x.id === id); return s?.worktree?.branch ?? s?.cwd.split('/').at(-1) ?? '' }}
+            onOpen={id => { handleAttachLive(id) }} onReply={sendToLive} />
         )}
 
         {view.mode === 'board' && (

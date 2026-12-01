@@ -32,3 +32,12 @@ export function activityLine(screen: string): string | null {
   const tool = [...lines].reverse().find(l => l.startsWith('⏺'))
   return tool ? tool.replace(/^⏺\s*/, '').slice(0, 140) : null
 }
+
+// What a waiting session needs from you, for the Decisions inbox
+export type DecisionKind = 'permission' | 'plan' | 'question' | 'turn'
+export function decisionKind(q: ScreenQuestion | null): DecisionKind {
+  if (!q) return 'turn'
+  if (/plan/i.test(q.text) || q.options.some(o => /auto-accept edits|keep planning/i.test(o.label))) return 'plan'
+  if (/do you want to|allow|permission/i.test(q.text) || q.options.some(o => /don't ask again|and don't ask/i.test(o.label))) return 'permission'
+  return 'question'
+}

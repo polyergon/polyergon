@@ -5,6 +5,7 @@ const ICONS: Record<string, string> = {
   live: 'M3 5a1 1 0 0 1 1-1h16a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1zM7 9l3 3-3 3M13 15h4',
   history: 'M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5M12 7v5l3 2',
   prs: 'M6 3v12M18 9v12M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15c0-4 12-2 12-6',
+  agents: 'M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z',
   board: 'M4 4h5v16H4zM10 4h5v10h-5zM16 4h4v7h-4z',
   automations: 'M13 2 4 14h7l-1 8 9-12h-7z',
   meetings: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3',
