@@ -46,6 +46,10 @@ export function AgentsView({ ws, ids, nameOf, folderOf, onOpen, onReply }: {
     .sort((a, b) => KIND[a.kind!].rank - KIND[b.kind!].rank || a.since - b.since)
   const working = mine.filter(i => i.status === 'thinking')
 
+  // Same permission prompt in several sessions: one click says Yes to all of them.
+  // Only when option 1 is a plain "Yes", so a click never picks something else.
+  const sameAs = (it: PeekItem) => it.kind === 'permission' && /^yes\b/i.test(it.question?.options[0]?.label ?? '')
+    ? decisions.filter(d => d.kind === 'permission' && d.question?.text === it.question?.text && /^yes\b/i.test(d.question?.options[0]?.label ?? '')) : []
   function pick(id: string, n: string) { ws?.send(JSON.stringify({ type: 'answer-menu', sessionId: id, n })); answered(id) }
   function reply(id: string) {
     const text = drafts[id]?.trim()
@@ -85,6 +89,12 @@ export function AgentsView({ ws, ids, nameOf, folderOf, onOpen, onReply }: {
                     </button>
                   ))}
                 </div>
+              )}
+              {sameAs(it).length > 1 && (
+                <button onClick={() => sameAs(it).forEach(d => pick(d.id, '1'))}
+                  className="text-sm px-3 py-1.5 rounded border border-amber-500/50 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20">
+                  Yes to all {sameAs(it).length} sessions asking this
+                </button>
               )}
               {it.kind !== 'permission' && (
                 <div className="flex gap-2">
