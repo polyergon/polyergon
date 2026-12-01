@@ -2,7 +2,7 @@
 import { withOrg } from '@/lib/activeOrg'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import dynamic from 'next/dynamic'
-import { Sidebar } from './components/Sidebar'
+import { Sidebar, LIST_TABS, type SidebarTab } from './components/Sidebar'
 
 // xterm.js uses `window`/`self` — must not run on the server
 const Terminal = dynamic(() => import('./components/Terminal').then(m => ({ default: m.Terminal })), { ssr: false })
@@ -32,6 +32,7 @@ import { usePipelines } from '@/hooks/usePipelines'
 import { PrDashboard } from './components/PrDashboard'
 import { UsageDashboard } from './components/UsageDashboard'
 import { useSessions } from '@/hooks/useSessions'
+import { useSessionNames } from '@/hooks/useSessionNames'
 import { useDesktopNotifications } from '@/hooks/useDesktopNotifications'
 import { useTerminal } from '@/hooks/useTerminal'
 import { HistoryPanel } from './components/HistoryPanel'
@@ -50,6 +51,7 @@ type View = { mode: 'empty' } | { mode: 'live' } | { mode: 'meeting'; meetingId:
 
 export default function Home() {
   const { sessions, loading, deleteSession, refresh: refreshSessions } = useSessions()
+  const { names: savedNames } = useSessionNames()
   const { permission: notificationPermission, enabled: notificationsOn, requestPermission: requestNotificationPermission, notifyNeedsInput } = useDesktopNotifications()
   const { removeWorktree, sendToLive, ws, liveSessions, activeSessionId, lastCreatedId, sessionError, setSessionError, attachSession, createSession, resumeSession, resumeAllSessions, killLiveSession, compactSession, setRemote } = useTerminal()
   const [reading, setReading] = useState(false)
@@ -91,6 +93,12 @@ export default function Home() {
     setViewRaw(target)
   }, [])
   const [showDialog, setShowDialog] = useState(false)
+  const [sideTab, setSideTab] = useState<SidebarTab>('live')
+  const listShown = LIST_TABS.includes(sideTab)
+  // Open-session tabs above the main area (live ids), kept across reloads
+  const [openTabs, setOpenTabs] = useState<string[]>([])
+  useEffect(() => { try { setOpenTabs(JSON.parse(localStorage.getItem('polyergon-open-tabs') ?? '[]')) } catch {} }, [])
+  const saveTabs = (t: string[]) => { setOpenTabs(t); try { localStorage.setItem('polyergon-open-tabs', JSON.stringify(t)) } catch {} }
   const [showRecordDialog, setShowRecordDialog] = useState(false)
   // Set when this tab clicked "Start recording" — switches the view to the
   // meeting once the server confirms it (guards against jumping into meetings
@@ -242,6 +250,24 @@ export default function Home() {
     }
 
   }, [activeSessionId])
+  useEffect(() => {
+    if (activeSessionId && !openTabs.includes(activeSessionId)) saveTabs([...openTabs, activeSessionId])
+  }, [activeSessionId]) // eslint-disable-line react-hooks/exhaustive-deps
+  const shownTabs = openTabs.filter(id => liveSessions.some(s => s.id === id))
+  // ⌥1–9 switches tabs (⌘1–9 belongs to the browser)
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      const n = /^Digit([1-9])$/.exec(e.code)?.[1]
+      if (!n || !e.altKey || e.metaKey || e.ctrlKey) return
+      const id = shownTabs[+n - 1]
+      if (id) { e.preventDefault(); handleAttachLive(id) }
+    }
+    window.addEventListener('keydown', on)
+    return () => window.removeEventListener('keydown', on)
+  }) // eslint-disable-line react-hooks/exhaustive-deps
+  const liveName = (id: string) => { const s = liveSessions.find(x => x.id === id); return (s && (savedNames[s.id] || (s.claudeSessionId && savedNames[s.claudeSessionId]) || sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session' }
+  const orgLive = liveSessions.filter(s => activeOrgId === 'all' || (s.orgId ?? 'default') === activeOrgId)
+  const fiveHour = Math.max(-1, ...Object.entries(limits?.orgs ?? {}).filter(([id]) => activeOrgId === 'all' || id === activeOrgId).map(([, o]) => o.fiveHour?.percent ?? -1))
 
   function handleNewSession(cwd: string, name: string, orgId: string, backend: string, model: string, prompt?: string, worktree?: boolean) {
     setShowDialog(false)
@@ -378,8 +404,11 @@ export default function Home() {
 
   return (
     <div className="flex h-screen bg-[#0d1117] text-white overflow-hidden">
-      <div style={{ width: sidebarWidth, flexShrink: 0 }} className="h-screen overflow-hidden">
+      <div style={{ width: (listShown ? sidebarWidth : 0) + 56, flexShrink: 0 }} className="h-screen overflow-hidden">
         <Sidebar
+          tab={sideTab}
+          onTab={setSideTab}
+          viewMode={view.mode}
           liveSessions={liveSessions}
           orgs={orgs}
           activeOrgId={activeOrgId}
@@ -433,11 +462,36 @@ export default function Home() {
       </div>
 
       {/* Drag handle */}
-      <div
+      {listShown && <div
         onMouseDown={onMouseDown}
         className="w-1 flex-shrink-0 bg-gray-800 hover:bg-blue-500 cursor-col-resize transition-colors"
-      />
+      />}
 
+      <div className="flex-1 min-w-0 flex flex-col">
+      {/* Open sessions as tabs */}
+      <div className="h-9 flex-shrink-0 flex items-end gap-0.5 pl-2 pr-2 bg-[#090c12] border-b border-gray-800/60">
+        <div className="flex-1 min-w-0 flex items-end gap-0.5 overflow-x-auto">
+          {shownTabs.map((id, i) => {
+            const s = liveSessions.find(x => x.id === id)!
+            const on = view.mode === 'live' && id === activeSessionId
+            return (
+              <div key={id} onClick={() => handleAttachLive(id)} title={`${liveName(id)}${i < 9 ? `  ⌥${i + 1}` : ''}`}
+                className={`group h-8 max-w-[220px] flex items-center gap-2 pl-3 pr-1.5 rounded-t-lg text-xs cursor-pointer whitespace-nowrap ${on ? 'bg-[#0d1117] text-white' : 'text-gray-500 hover:text-gray-200 hover:bg-white/5'}`}>
+                <span className={`w-2 h-2 flex-shrink-0 rounded-full ${s.status === 'waiting' ? 'bg-green-400' : s.status === 'thinking' ? 'bg-blue-400 animate-pulse' : 'bg-gray-600'}`} />
+                <span className="truncate">{liveName(id)}</span>
+                <button aria-label="Close tab" onClick={e => { e.stopPropagation(); saveTabs(openTabs.filter(x => x !== id)); if (on) { const next = shownTabs.filter(x => x !== id)[0]; if (next) handleAttachLive(next); else setView({ mode: 'empty' }) } }}
+                  className={`w-4 h-4 rounded grid place-items-center text-gray-500 hover:text-white hover:bg-white/10 ${on ? '' : 'opacity-0 group-hover:opacity-100'}`}>×</button>
+              </div>
+            )
+          })}
+          <button onClick={() => setShowDialog(true)} title="New session" className="h-8 px-2 text-gray-500 hover:text-white">＋</button>
+        </div>
+        <button onClick={() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }))}
+          className="mb-1 h-7 w-56 flex-shrink-0 flex items-center gap-2 px-2.5 rounded-md bg-gray-900 border border-gray-800 hover:border-gray-600 text-xs text-gray-500">
+          <svg viewBox="0 0 24 24" className="w-3.5 h-3.5" fill="none" stroke="currentColor" strokeWidth={2}><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></svg>
+          Jump to anything<kbd className="ml-auto rounded border border-gray-700 px-1 text-[10px] text-gray-400">⌘K</kbd>
+        </button>
+      </div>
       <div className="flex-1 relative overflow-hidden">
         {/* Recording indicator — visible whenever a meeting records in the background */}
         {activeMeeting && !(view.mode === 'meeting' && view.meetingId === activeMeeting.id) && (
@@ -655,6 +709,21 @@ export default function Home() {
             <button onClick={() => setHideNotifyBanner(true)} className="text-gray-500 hover:text-white" aria-label="Dismiss">✕</button>
           </div>
         )}
+      </div>
+      {/* Status bar */}
+      <div className="h-6 flex-shrink-0 flex items-center gap-4 px-3 bg-[#090c12] border-t border-gray-800/60 text-[11px] text-gray-500 tabular-nums">
+        <span className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-blue-400" />{orgLive.filter(s => s.status === 'thinking').length} working</span>
+        <span className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-green-400" />{orgLive.filter(s => s.status === 'waiting').length} waiting for you</span>
+        <span className="flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-gray-600" />{orgLive.filter(s => s.status === 'idle').length} idle</span>
+        {activeMeeting && <button onClick={() => setView({ mode: 'meeting', meetingId: activeMeeting.id })} className="flex items-center gap-1.5 text-red-400 hover:text-red-300"><span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />Recording</button>}
+        {fiveHour >= 0 && (
+          <button onClick={() => { setSideTab('usage'); setView({ mode: 'usagedash' }) }} title="Claude 5-hour usage limit" className="ml-auto flex items-center gap-2 hover:text-gray-300">
+            5-hour limit
+            <span className="w-16 h-1.5 rounded bg-white/10 overflow-hidden"><span className={`block h-full ${fiveHour >= 90 ? 'bg-red-500' : fiveHour >= 70 ? 'bg-amber-400' : 'bg-green-500'}`} style={{ width: `${Math.min(100, fiveHour)}%` }} /></span>
+            {Math.round(fiveHour)}%
+          </button>
+        )}
+      </div>
       </div>
 
       <CommandPalette items={paletteItems} />

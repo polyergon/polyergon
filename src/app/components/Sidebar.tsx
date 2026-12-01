@@ -1,4 +1,5 @@
 'use client'
+import { AppRail, type RailItem } from './AppRail'
 import { withOrg } from '@/lib/activeOrg'
 import { useState, useEffect, useRef } from 'react'
 import type { SessionSummary } from '@/lib/sessionStore'
@@ -45,7 +46,14 @@ const STATUS_TEXT: Record<SessionStatus, string> = {
   idle:     'text-gray-500',
 }
 
+export type SidebarTab = 'live' | 'history' | 'prs' | 'notes' | 'meetings' | 'usage' | 'skills' | 'slack' | 'automations'
+// Tabs that show a list in the sidebar column; the others are full pages
+export const LIST_TABS: SidebarTab[] = ['live', 'history', 'prs', 'usage']
+
 interface Props {
+  tab: SidebarTab
+  onTab: (t: SidebarTab) => void
+  viewMode: string // page view; highlights Board / Settings in the rail
   liveSessions: LiveSessionInfo[]
   orgs: Org[]
   activeOrgId: string // 'all' or an org id — scopes every tab
@@ -666,7 +674,7 @@ function FolderIcon({ open }: { open: boolean }) {
   )
 }
 
-export function Sidebar({ liveSessions, orgs, activeOrgId, onSwitchOrg, historySessions, historyLoading, activeSessionId, selectedHistoryId, sessionNameOverrides, onAttachLive, onKillLive, onDeleteLive, onRemoveWorktree, onReview, onResumeLive, onResumeAll, onCompact, onSetRemote, onNewSession, onSelectHistory, onDeleteSession, inbox, inboxLoading, inboxRefreshing, onRefreshInbox, onOpenPrDashboard, meetings, selectedMeetingId, onSelectMeeting, onRecordMeeting, onOpenMeetingLibrary, pipelines, onOrgsChanged, onRenameLive, notes, setNotes, onOpenNotes, onOpenSkills, onOpenSlack, onOpenSettings, onOpenBoard, onOpenAutomations, onHome, selectedNoteId, selectedSkill, skillsVersion, onAutomate, usage, onOpenUsage }: Props) {
+export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId, onSwitchOrg, historySessions, historyLoading, activeSessionId, selectedHistoryId, sessionNameOverrides, onAttachLive, onKillLive, onDeleteLive, onRemoveWorktree, onReview, onResumeLive, onResumeAll, onCompact, onSetRemote, onNewSession, onSelectHistory, onDeleteSession, inbox, inboxLoading, inboxRefreshing, onRefreshInbox, onOpenPrDashboard, meetings, selectedMeetingId, onSelectMeeting, onRecordMeeting, onOpenMeetingLibrary, pipelines, onOrgsChanged, onRenameLive, notes, setNotes, onOpenNotes, onOpenSkills, onOpenSlack, onOpenSettings, onOpenBoard, onOpenAutomations, onHome, selectedNoteId, selectedSkill, skillsVersion, onAutomate, usage, onOpenUsage }: Props) {
   // Search text is remembered per org, so switching orgs and back restores
   // whatever you'd typed in each
   const [searchByOrg, setSearchByOrg] = useState<Record<string, string>>({})
@@ -750,7 +758,7 @@ export function Sidebar({ liveSessions, orgs, activeOrgId, onSwitchOrg, historyS
   const [editingSessionId, setEditingSessionId] = useState<string | null>(null)
   const [dragOverGroup, setDragOverGroup] = useState<string | null>(null)
   const [dragOverLiveId, setDragOverLiveId] = useState<string | null>(null)
-  const [tab, setTab] = useState<'live' | 'history' | 'prs' | 'notes' | 'meetings' | 'usage' | 'skills' | 'slack' | 'automations'>('live')
+  const setTab = onTab
   const [showOrgs, setShowOrgs] = useState(false)
   const [compactAt, setCompactAt] = useState<number | null>(null)
   useEffect(() => {
@@ -979,13 +987,30 @@ export function Sidebar({ liveSessions, orgs, activeOrgId, onSwitchOrg, historyS
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSessionId])
 
+  const railItems: RailItem[] = [
+    { id: 'live', label: 'Live sessions', badge: orgLive.filter(s => s.status === 'waiting').length, onClick: () => { setTab('live'); if (activeSessionId) onAttachLive(activeSessionId) } },
+    { id: 'history', label: 'History', onClick: () => setTab('history') },
+    { id: 'prs', label: 'Pull requests', badge: actionablePrCount, badgeTone: 'red', onClick: () => setTab('prs') },
+    { id: 'board', label: 'Task board', onClick: onOpenBoard },
+    { id: 'automations', label: 'Automations', badge: pipelines.filter(isRunning).length, badgeTone: 'gray', onClick: () => { setTab('automations'); onOpenAutomations() } },
+    { id: 'meetings', label: 'Meetings', dot: recordingCount > 0, onClick: () => { setTab('meetings'); onOpenMeetingLibrary() } },
+    { id: 'notes', label: 'Notes', onClick: () => { setTab('notes'); onOpenNotes(null) } },
+    { id: 'skills', label: 'Skills', onClick: () => { setTab('skills'); onOpenSkills(null) } },
+    { id: 'usage', label: 'Usage', onClick: () => { setTab('usage'); onOpenUsage() } },
+    ...(onOpenSlack ? [{ id: 'slack', label: 'Slack', onClick: () => { setTab('slack'); onOpenSlack() } }] : []),
+    { id: 'record', label: 'Record a meeting', bottom: true, onClick: onRecordMeeting },
+    { id: 'settings', label: 'Settings', bottom: true, onClick: onOpenSettings },
+  ]
+  const railActive = viewMode === 'board' ? 'board' : viewMode === 'settings' ? 'settings' : viewMode === 'empty' ? '' : tab
+
   return (
-    <aside className="w-full flex-shrink-0 bg-gray-950 text-white flex flex-col h-screen">
+    <div className="flex h-screen w-full">
+    <AppRail items={railItems} active={railActive} onHome={onHome} />
+    <aside className={`${LIST_TABS.includes(tab) ? 'flex' : 'hidden'} flex-1 min-w-0 bg-gray-950 text-white flex-col h-screen`}>
       {/* Header */}
       <div className="px-3 pt-4 pb-3 border-b border-gray-800/60">
         <div className="flex items-center justify-between">
           <span onClick={onHome} title="Home" className="cursor-pointer text-sm font-bold text-white tracking-tight px-1 hover:text-blue-300">Polyergon<span className="ml-1.5 text-[10px] font-normal text-gray-500" title="Polyergon version">v{process.env.NEXT_PUBLIC_POLYERGON_VERSION}</span>{process.env.NEXT_PUBLIC_POLYERGON_ENV === 'dev' && <span className="ml-2 text-[10px] font-semibold bg-amber-500 text-black rounded px-1.5 py-0.5">DEV</span>}</span>
-          <button onClick={onOpenSettings} title="Settings" className="flex items-center gap-1.5 text-xs font-medium text-gray-200 bg-gray-800 hover:bg-gray-700 border border-gray-700 rounded-md px-2.5 py-1 transition-colors"><span className="text-sm leading-none">⚙</span>Settings</button>
         </div>
 
         {showOrgs && <OrgsDialog orgs={orgs} onClose={() => setShowOrgs(false)} onChanged={onOrgsChanged} />}
@@ -1021,136 +1046,7 @@ export function Sidebar({ liveSessions, orgs, activeOrgId, onSwitchOrg, historyS
           >
             <span className="text-base leading-none">+</span> New Session
           </button>
-          <button
-            onClick={onOpenBoard}
-            title="Task board: plan tasks and follow each one from session to merged PR"
-            className="bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-2 text-sm font-medium transition-colors flex items-center justify-center gap-1.5"
-          >
-            <span className="text-gray-400">▦</span> Board
-          </button>
-          <button
-            onClick={onRecordMeeting}
-            title="Record a meeting"
-            className="bg-gray-800 hover:bg-red-900/60 text-red-400 rounded-lg px-3 py-2 text-sm font-medium transition-colors flex items-center justify-center"
-          >
-            <span className="w-2.5 h-2.5 rounded-full bg-red-500" />
-          </button>
         </div>
-      </div>
-
-      {/* Tabs — grid; 4+ tabs in one row got too cramped */}
-      <div className="grid grid-cols-[1fr_1fr_1.2fr] border-b border-gray-800/60">
-        <button
-          onClick={() => setTab('live')}
-          className={`py-2.5 text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 transition-colors border-b-2 ${
-            tab === 'live'
-              ? 'border-blue-500 text-blue-400'
-              : 'border-transparent text-gray-500 hover:text-gray-300'
-          }`}
-        >
-          Live
-          {orgLive.length > 0 && (
-            <span className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${tab === 'live' ? 'bg-blue-500/20 text-blue-400' : 'bg-gray-800 text-gray-500'}`}>
-              {orgLive.length}
-            </span>
-          )}
-        </button>
-        <button
-          onClick={() => setTab('history')}
-          className={`py-2.5 text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 transition-colors border-b-2 ${
-            tab === 'history'
-              ? 'border-blue-500 text-blue-400'
-              : 'border-transparent text-gray-500 hover:text-gray-300'
-          }`}
-        >
-          History
-          {groups.length > 0 && (
-            <span className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${tab === 'history' ? 'bg-blue-500/20 text-blue-400' : 'bg-gray-800 text-gray-500'}`}>
-              {groups.length}
-            </span>
-          )}
-        </button>
-        <button
-          onClick={() => setTab('prs')}
-          className={`py-2.5 text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 transition-colors border-b-2 ${
-            tab === 'prs'
-              ? 'border-blue-500 text-blue-400'
-              : 'border-transparent text-gray-500 hover:text-gray-300'
-          }`}
-        >
-          PRs
-          {nonDismissedPrCount > 0 && (
-            <span className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${
-              actionablePrCount > 0 ? 'bg-red-500/20 text-red-400' : tab === 'prs' ? 'bg-blue-500/20 text-blue-400' : 'bg-gray-800 text-gray-500'
-            }`}>
-              {actionablePrCount > 0 ? actionablePrCount : nonDismissedPrCount}
-            </span>
-          )}
-        </button>
-        <button
-          onClick={() => { setTab('notes'); onOpenNotes(null) }}
-          className={`py-2.5 text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 transition-colors border-b-2 ${
-            tab === 'notes'
-              ? 'border-blue-500 text-blue-400'
-              : 'border-transparent text-gray-500 hover:text-gray-300'
-          }`}
-        >
-          Notes
-        </button>
-        <button
-          onClick={() => { setTab('meetings'); onOpenMeetingLibrary() }}
-          className={`py-2.5 text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 transition-colors border-b-2 ${
-            tab === 'meetings'
-              ? 'border-blue-500 text-blue-400'
-              : 'border-transparent text-gray-500 hover:text-gray-300'
-          }`}
-        >
-          Meetings
-          {recordingCount > 0 && (
-            <span className="w-2 h-2 rounded-full bg-red-500 animate-pulse" />
-          )}
-        </button>
-        <button
-          onClick={() => { setTab('usage'); onOpenUsage() }}
-          className={`py-2.5 text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 transition-colors border-b-2 ${
-            tab === 'usage'
-              ? 'border-blue-500 text-blue-400'
-              : 'border-transparent text-gray-500 hover:text-gray-300'
-          }`}
-        >
-          Usage
-        </button>
-        <button
-          onClick={() => { setTab('skills'); onOpenSkills(null) }}
-          className={`py-2.5 text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 transition-colors border-b-2 ${
-            tab === 'skills'
-              ? 'border-blue-500 text-blue-400'
-              : 'border-transparent text-gray-500 hover:text-gray-300'
-          }`}
-        >
-          Skills
-        </button>
-        {onOpenSlack && <button
-          onClick={() => { setTab('slack'); onOpenSlack() }}
-          className={`py-2.5 text-xs font-semibold tracking-wide flex items-center justify-center gap-1.5 transition-colors border-b-2 ${
-            tab === 'slack' ? 'border-blue-500 text-blue-400' : 'border-transparent text-gray-500 hover:text-gray-300'
-          }`}
-        >
-          Slack
-        </button>}
-        <button
-          onClick={() => { setTab('automations'); onOpenAutomations() }}
-          className={`py-2.5 pr-1 text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors border-b-2 ${
-            tab === 'automations' ? 'border-blue-500 text-blue-400' : 'border-transparent text-gray-500 hover:text-gray-300'
-          }`}
-        >
-          <span className="whitespace-nowrap">Automations</span>
-          {pipelines.filter(isRunning).length > 0 && (
-            <span title={`${pipelines.filter(isRunning).length} running`} className={`rounded-full px-1.5 py-0.5 text-xs font-medium ${tab === 'automations' ? 'bg-blue-500/20 text-blue-400' : 'bg-gray-800 text-gray-500'}`}>
-              {pipelines.filter(isRunning).length}
-            </span>
-          )}
-        </button>
       </div>
 
       {/* Search — shared across live/history/PRs/skills tabs */}
@@ -1531,7 +1427,8 @@ export function Sidebar({ liveSessions, orgs, activeOrgId, onSwitchOrg, historyS
         </div>
       )}
 
-      {/* Notes tab */}
+    </aside>
+      {/* Reminder banner: outside the aside so it shows when the list is hidden */}
       {dueNote && (
         <div className="fixed bottom-4 left-4 z-50 w-80 rounded-lg border border-amber-700/60 bg-gray-900 shadow-xl p-3">
           <p className="text-[11px] uppercase tracking-wide text-amber-400 mb-1">⏰ Reminder</p>
@@ -1545,6 +1442,6 @@ export function Sidebar({ liveSessions, orgs, activeOrgId, onSwitchOrg, historyS
           </div>
         </div>
       )}
-    </aside>
+    </div>
   )
 }

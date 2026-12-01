@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 // On first mount we migrate any names still in the old localStorage key up to
 // the server, then always read/write the server copy.
 const LEGACY_KEY = 'claude-session-names'
+const CHANGED_EVENT = 'polyergon-session-names-changed'
 
 export function useSessionNames(): {
   names: Record<string, string>
@@ -14,6 +15,12 @@ export function useSessionNames(): {
   const [names, setNames] = useState<Record<string, string>>({})
   const namesRef = useRef(names)
   namesRef.current = names
+  const apply = (key: string, name: string) => setNames(prev => {
+    const next = { ...prev }
+    if (name.trim()) next[key] = name.trim()
+    else delete next[key]
+    return next
+  })
 
   useEffect(() => {
     let cancelled = false
@@ -38,17 +45,15 @@ export function useSessionNames(): {
       } catch {}
     }
     init()
-    return () => { cancelled = true }
+    // Keep every mounted copy of this hook in step (sidebar, tabs)
+    const onChange = (e: Event) => { const { key, name } = (e as CustomEvent).detail; apply(key, name) }
+    window.addEventListener(CHANGED_EVENT, onChange)
+    return () => { cancelled = true; window.removeEventListener(CHANGED_EVENT, onChange) }
   }, [])
 
   const setName = useCallback((key: string, name: string) => {
-    // Optimistic local update, then persist to the server.
-    setNames(prev => {
-      const next = { ...prev }
-      if (name.trim()) next[key] = name.trim()
-      else delete next[key]
-      return next
-    })
+    // Optimistic local update (all hook copies), then persist to the server.
+    window.dispatchEvent(new CustomEvent(CHANGED_EVENT, { detail: { key, name } }))
     fetch('/api/session-names', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },

@@ -162,8 +162,8 @@ function SessionsScene({ dialog }: { dialog: boolean }) {
   }))
   return (
     <div className="fixed inset-0 flex bg-[#0d1117] text-white [&_.bg-amber-500]:hidden">
-      <div style={{ width: 420, flexShrink: 0 }} className="h-screen overflow-hidden border-r border-gray-800">
-      <Sidebar liveSessions={live} orgs={ORGS} activeOrgId="default" onSwitchOrg={noop} historySessions={[]} historyLoading={false}
+      <div style={{ width: 476, flexShrink: 0 }} className="h-screen overflow-hidden border-r border-gray-800">
+      <Sidebar tab="live" onTab={noop} viewMode="live" liveSessions={live} orgs={ORGS} activeOrgId="default" onSwitchOrg={noop} historySessions={[]} historyLoading={false}
         activeSessionId="s1" selectedHistoryId={null} onAttachLive={noop} onKillLive={noop} onDeleteLive={noop} onRemoveWorktree={noop}
         onReview={noop} onResumeLive={noop} onResumeAll={noop} onCompact={noop} onSetRemote={noop} onNewSession={noop}
         onSelectHistory={noop} onDeleteSession={noop} inbox={null} inboxLoading={false} inboxRefreshing={false} onRefreshInbox={noop}
