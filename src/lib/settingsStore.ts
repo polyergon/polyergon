@@ -15,12 +15,14 @@ export interface Settings {
   power: { keepAwake: boolean }
   // Opt-in "Get updates" email signup: asked once on first launch
   updates: { asked: boolean; email?: string }
+  // Anonymous daily check-in (random install ID, version, OS). On unless turned off.
+  usage: { share: boolean }
 }
 
 // Claude Code's CLAUDE_CODE_AUTO_COMPACT_WINDOW accepts 100k–1M.
 export const AUTO_COMPACT_MIN = 100_000
 export const AUTO_COMPACT_MAX = 1_000_000
-export const DEFAULT_SETTINGS: Settings = { autoCompact: { enabled: true, windowTokens: 300_000 }, notifications: { enabled: true }, sessions: { skipPermissions: false }, power: { keepAwake: false }, updates: { asked: false } }
+export const DEFAULT_SETTINGS: Settings = { autoCompact: { enabled: true, windowTokens: 300_000 }, notifications: { enabled: true }, sessions: { skipPermissions: false }, power: { keepAwake: false }, updates: { asked: false }, usage: { share: true } }
 
 const FILE = join(DATA_DIR, 'settings.json')
 
@@ -40,6 +42,7 @@ export function getSettings(file = FILE): Settings {
       sessions: { skipPermissions: raw.sessions?.skipPermissions === true },
       power: { keepAwake: raw.power?.keepAwake === true },
       updates: updatesOf(raw.updates),
+      usage: { share: raw.usage?.share !== false },
     }
   } catch {
     return structuredClone(DEFAULT_SETTINGS)
@@ -54,6 +57,7 @@ export function updateSettings(patch: Partial<Settings>, file = FILE): Settings 
     sessions: { skipPermissions: ({ ...cur.sessions, ...patch.sessions }).skipPermissions === true },
     power: { keepAwake: ({ ...cur.power, ...patch.power }).keepAwake === true },
     updates: updatesOf({ ...cur.updates, ...patch.updates }),
+    usage: { share: ({ ...cur.usage, ...patch.usage }).share !== false },
   }
   next.autoCompact.windowTokens = clamp(Number(next.autoCompact.windowTokens) || cur.autoCompact.windowTokens)
   next.autoCompact.enabled = !!next.autoCompact.enabled

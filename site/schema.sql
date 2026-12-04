@@ -12,3 +12,13 @@ CREATE TABLE IF NOT EXISTS downloads (
   count INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (day, kind)
 );
+
+-- Anonymous daily check-ins from installed copies (no IPs): one row per install per day
+CREATE TABLE IF NOT EXISTS pings (
+  day TEXT NOT NULL,
+  id TEXT NOT NULL, -- random install ID
+  version TEXT NOT NULL,
+  os TEXT NOT NULL,
+  method TEXT NOT NULL,
+  PRIMARY KEY (day, id)
+);

@@ -38,12 +38,26 @@ function countDownload(url, env) {
   return env.DB.prepare('INSERT INTO downloads (day, kind, count) VALUES (date(\'now\'), ?, 1) ON CONFLICT(day, kind) DO UPDATE SET count = count + 1').bind(kind).run().catch(() => {})
 }
 
+// Anonymous daily check-in from an installed copy. Active installs:
+// npx wrangler d1 execute polyergon-subscribers --remote --command "SELECT day, count(*) FROM pings GROUP BY day ORDER BY day DESC"
+async function ping(request, env) {
+  const b = await request.json().catch(() => null)
+  const ok = b && /^[0-9a-f]{32}$/.test(b.id) && /^\d+\.\d+\.\d+[\w.-]{0,20}$/.test(b.version)
+    && typeof b.os === 'string' && b.os.length <= 40 && ['installer', 'npx', 'global'].includes(b.method)
+  if (!ok) return json({ ok: false }, 400)
+  await env.DB.prepare("INSERT OR REPLACE INTO pings (day, id, version, os, method) VALUES (date('now'), ?, ?, ?, ?)").bind(b.id, b.version, b.os, b.method).run()
+  return json({ ok: true })
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url)
     if (request.method === 'GET') { const c = countDownload(url, env); if (c) ctx.waitUntil(c) }
     if (url.pathname === '/unsubscribe') {
       try { return await unsubscribe(url, env) } catch { return new Response('Something went wrong. Try again later.', { status: 500 }) }
+    }
+    if (url.pathname === '/api/ping' && request.method === 'POST') {
+      try { return await ping(request, env) } catch { return json({ ok: false }, 500) }
     }
     if (url.pathname === '/api/subscribe') {
       if (request.method === 'POST') {

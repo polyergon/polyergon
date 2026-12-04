@@ -99,6 +99,10 @@ Most options are set in the app under **Settings**: Claude sign-in or API key, a
 | `POLYERGON_WINDOW` | unset | Set to `browser` to open a normal browser tab instead of the app window |
 | `POLYERGON_ALLOWED_HOSTS` | unset | Extra host names allowed to reach the app (comma-separated) |
 
+## Usage count
+
+Once a day an installed copy tells polyergon.ai that it is running: a random install ID, the Polyergon version, macOS version and install method. Nothing else: no sessions, code, files, names, email or IP address is stored. Turn it off in **Settings → Usage count**, or set `DO_NOT_TRACK=1`. Copies run from a git checkout never send it.
+
 ## Report a bug
 
 In the app: **Settings → Help → Report a bug** opens a GitHub issue with your versions filled in. Or [open one here](https://github.com/polyergon/polyergon/issues/new?template=bug_report.yml). Logs are in `~/Library/Logs/Polyergon.log` (Mac installer). Ideas go in [Suggest a feature](https://github.com/polyergon/polyergon/issues/new?template=feature_request.yml).

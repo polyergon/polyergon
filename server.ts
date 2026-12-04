@@ -19,6 +19,7 @@ import { DEFAULT_BACKEND, availableBackends, getBackend } from './src/lib/backen
 import { meetingManager } from './src/lib/meetingManager'
 import { pipelineEngine, type PipelineConfig, type PrReview } from './src/lib/pipelines'
 import { keepAwake } from './src/lib/keepAwake'
+import { startUsagePing } from './src/lib/installPing'
 import { sessionWatch } from './src/lib/sessionWatch'
 import { createWorktree, removeWorktree } from './src/lib/worktrees'
 import { updateTask } from './src/lib/taskStore'
@@ -167,6 +168,7 @@ app.prepare().then(async () => {
   }, 5 * 60_000)
   slackWatchers.start()
   keepAwake.start()
+  startUsagePing()
   sessionWatch.start()
   // Limit / stall alerts go to every open window (desktop notification + card)
   sessionWatch.onAlert(a => {

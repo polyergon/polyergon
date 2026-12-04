@@ -22,6 +22,7 @@ const SECTIONS = [
   ['power', 'Power'],
   ['notifications', 'Notifications'],
   ['meetings', 'Meetings'],
+  ['usage', 'Usage count'],
   ['updates', 'Updates'],
 ] as const
 
@@ -47,6 +48,7 @@ export function SettingsPage({ onClose, guard, busy = 0 }: { onClose: () => void
   const [notifyOn, setNotifyOn] = useState(true)
   const [skipPerms, setSkipPerms] = useState(false)
   const [keepAwake, setKeepAwake] = useState(false)
+  const [shareUsage, setShareUsage] = useState(true)
   const [theme, setThemeState] = useState<'dark' | 'light' | 'system'>('dark')
   useEffect(() => { try { setThemeState((localStorage.getItem('theme') as 'dark' | 'light' | 'system') || 'dark') } catch {} }, [])
   function setTheme(t: 'dark' | 'light' | 'system') {
@@ -81,6 +83,7 @@ export function SettingsPage({ onClose, guard, busy = 0 }: { onClose: () => void
       setNotifyOn(s.notifications?.enabled !== false)
       setSkipPerms(s.sessions?.skipPermissions === true)
       setKeepAwake(s.power?.keepAwake === true)
+      setShareUsage(s.usage?.share !== false)
       setUpdatesEmail(s.updates?.email)
       setLoaded(true)
     }).catch(() => setState('error'))
@@ -130,7 +133,7 @@ export function SettingsPage({ onClose, guard, busy = 0 }: { onClose: () => void
       const r = await fetch('/api/settings', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ autoCompact: { enabled, windowTokens: k * 1000 }, notifications: { enabled: notifyOn }, sessions: { skipPermissions: skipPerms }, power: { keepAwake } }),
+        body: JSON.stringify({ autoCompact: { enabled, windowTokens: k * 1000 }, notifications: { enabled: notifyOn }, sessions: { skipPermissions: skipPerms }, power: { keepAwake }, usage: { share: shareUsage } }),
       })
       if (!r.ok) throw new Error('Could not save settings')
       if (tDirty) {
@@ -349,6 +352,17 @@ export function SettingsPage({ onClose, guard, busy = 0 }: { onClose: () => void
           )}
           {tStatus?.fromEnv && <p className="text-xs text-gray-500">Using OPENAI_API_KEY from the environment.</p>}
           <p className="text-xs text-gray-500 leading-relaxed">Stored only on this computer, readable by your user only. Never sent to the browser.</p>
+        </Sec>
+
+        <Sec id="usage" title="Usage count" desc="Helps us see how many people use Polyergon.">
+          <label className="flex items-center gap-2 text-sm font-medium">
+            <input type="checkbox" checked={shareUsage} disabled={!loaded} onChange={e => { setShareUsage(e.target.checked); touch() }} />
+            Send an anonymous usage count
+          </label>
+          <p className="text-xs text-gray-500 leading-relaxed">
+            Once a day Polyergon tells polyergon.ai that it is running: a random install ID, the Polyergon version, macOS version and install method.
+            Never your sessions, code, files, names or email. Copies run from a git checkout never send it.
+          </p>
         </Sec>
 
         <Sec id="updates" title="Updates" desc="Get Polyergon news by email. Optional.">
