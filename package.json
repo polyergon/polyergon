@@ -1,6 +1,6 @@
 {
   "name": "polyergon",
-  "version": "0.1.20",
+  "version": "0.1.21",
   "license": "MIT",
   "scripts": {
     "dev": "ts-node --project tsconfig.server.json server.ts",

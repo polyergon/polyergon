@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.21
+
+- **New app layout:** an icon rail on the left (Live, History, PRs, Agents, Board, Automations, Meetings and more, with badges for what needs you), tabs for open sessions, and a status bar.
+- **Agents page:** one inbox for every decision your agents are waiting on (permission, plan to approve, question, your turn), oldest first, with the answer buttons right on the card. Below it, what each working agent is doing now.
+- **Yes to all:** when several sessions ask the same permission question, one click answers Yes in all of them.
+- **Slimmer session rows:** two lines per session; everything else is in the **⋯** menu or on right-click. **Resume** stays on the row of a stopped session.
+- **Board and Settings use the whole page.**
+- **Fonts:** Settings → Appearance lets you pick the app font, text size, terminal font and terminal size.
+- **Installer:** no longer stops silently when the latest GitHub release has no package file; it installs from npm instead (#23).
+
 ## 0.1.20
 
 - **Folders are per org:** each org shows only its own folders; **All** shows every folder. Existing folders take the org of the sessions in them.
