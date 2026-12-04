@@ -41,7 +41,7 @@ NPM="$(dirname "$NODE")/npm"
 say "Using Node $("$NODE" -v)"
 
 # Latest GitHub release (available the moment it's cut; npm lags), else npm
-PKG="${POLYERGON_PKG:-$(curl -fsSL https://api.github.com/repos/polyergon/polyergon/releases/latest 2>/dev/null | grep -o 'https://github.com/[^"]*\.tgz' | head -1)}"
+PKG="${POLYERGON_PKG:-$(curl -fsSL https://api.github.com/repos/polyergon/polyergon/releases/latest 2>/dev/null | grep -o 'https://github.com/[^"]*\.tgz' | head -1 || true)}"
 PKG="${PKG:-polyergon@latest}"
 say "Installing Polyergon ($(basename "$PKG" .tgz))"
 mkdir -p "$BASE/app"

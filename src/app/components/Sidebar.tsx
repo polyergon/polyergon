@@ -411,6 +411,10 @@ function LiveSessionCard({ s, isActive, sessionNames, historySessions, cost, con
           <button onClick={stop(() => onReview(s.id))} title="Review changes"
             className="hidden group-hover/live:block flex-shrink-0 text-gray-500 hover:text-white font-mono text-xs leading-none">±</button>
         )}
+        {s.status === 'idle' && s.claudeSessionId && (
+          <button onClick={stop(() => onResume(s.id))} title="Resume where it left off"
+            className="flex-shrink-0 text-[11px] text-blue-400 hover:text-blue-200">Resume</button>
+        )}
         <span className="text-[11px] text-gray-600 tabular-nums flex-shrink-0 group-hover/live:hidden">{time}</span>
         <button onClick={openMenu} title="More (or right-click)" aria-label="More actions"
           className="hidden group-hover/live:block flex-shrink-0 text-gray-500 hover:text-white text-sm leading-none px-0.5">⋯</button>
