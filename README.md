@@ -10,7 +10,9 @@ Polyergon is a local app for people who run many Claude Code (or GitHub Copilot 
 
 [polyergon.ai](https://polyergon.ai) · [npm](https://www.npmjs.com/package/polyergon)
 
-![Polyergon: every session in the sidebar with its status (thinking, waiting for input, idle), grouped into folders, and the selected session's terminal](site/img/sessions.jpg)
+![Polyergon: the icon rail, every session in the list with its status (thinking, waiting for input, idle) grouped into folders, and the selected session's terminal](site/img/sessions.jpg)
+
+![The Agents page: permission prompts, a plan to approve, a question and a your-turn card with answer buttons, a Yes to all button for two sessions asking the same thing, and the agents still working](site/img/agents.jpg)
 
 ![Task board demo: a task is started, a session works on it, it waits for your review, its PR goes through CI and review, and it lands in Ready to merge](site/img/demo.gif)
 

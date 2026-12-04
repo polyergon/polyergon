@@ -6,6 +6,7 @@ import { PipelinePage } from '../components/PipelinePage'
 import { TaskBoard } from '../components/TaskBoard'
 import { Sidebar } from '../components/Sidebar'
 import { NewSessionDialog } from '../components/NewSessionDialog'
+import { AgentsView } from '../components/AgentsView'
 import type { Org } from '@/lib/orgRegistry'
 import type { Pipeline, PrTrack } from '@/lib/pipelines'
 import type { Task } from '@/lib/taskStore'
@@ -157,7 +158,7 @@ function SessionsScene({ dialog }: { dialog: boolean }) {
   if (!ready) return null
   const noop = () => {}
   const live: LiveSessionInfo[] = DEMO_SESSIONS.map(([id, , status, min], i) => ({
-    id, cwd: `/Users/you/code/${['ledger', 'payouts', 'docs', 'web', 'infra', 'chat'][i]}`, gitRoot: null, status, claudeSessionId: null,
+    id, cwd: `/Users/you/code/${['ledger', 'payouts', 'docs', 'web', 'infra', 'chat'][i]}`, gitRoot: null, status, claudeSessionId: status === 'idle' ? `demo-${id}` : null,
     createdAt: m(min), prUrl: i === 1 ? 'https://github.com/tidewater/ledger/pull/479' : null, orgId: 'default', backend: 'claude',
   }))
   return (
@@ -182,11 +183,66 @@ function SessionsScene({ dialog }: { dialog: boolean }) {
   )
 }
 
+// /demo?scene=agents: the Agents page with made-up decisions and working agents.
+const AGENTS: [string, string, string][] = [
+  ['a1', 'payouts: idempotency keys', 'payouts'], ['a2', 'ledger: webhook retries', 'ledger'], ['a3', 'web: settings page a11y', 'web'],
+  ['a4', 'infra: queue autoscaling', 'infra'], ['a5', 'docs: API reference cleanup', 'docs'], ['a6', 'web: dark mode tokens', 'web'],
+  ['a7', 'ledger: refund export', 'ledger'], ['a8', 'mobile: push opt-in', 'mobile'],
+]
+const yesNo = (cmd: string) => ({ text: `Bash command\n${cmd}\nDo you want to proceed?`, options: [{ n: '1', label: 'Yes' }, { n: '2', label: "Yes, and don't ask again for this command" }, { n: '3', label: 'No, and tell Claude what to do differently' }] })
+const PEEK = [
+  { id: 'a1', status: 'waiting', since: m(12), activity: null, kind: 'permission', question: yesNo('npm run db:migrate') },
+  { id: 'a7', status: 'waiting', since: m(4), activity: null, kind: 'permission', question: yesNo('npm run db:migrate') },
+  { id: 'a2', status: 'waiting', since: m(9), activity: null, kind: 'plan', question: { text: 'Plan: retry failed deliveries with a capped backoff (1s, 4s, 16s, max 5 tries), store attempts in webhook_attempts, add tests.\nWould you like to proceed?', options: [{ n: '1', label: 'Yes, and auto-accept edits' }, { n: '2', label: 'Yes, and manually approve edits' }, { n: '3', label: 'No, keep planning' }] } },
+  { id: 'a3', status: 'waiting', since: m(21), activity: null, kind: 'question', question: { text: 'The color contrast on disabled buttons fails WCAG AA. Which fix do you prefer?', options: [{ n: '1', label: 'Darken the text to gray-400' }, { n: '2', label: 'Keep the color, add an outline' }] } },
+  { id: 'a5', status: 'waiting', since: m(38), activity: 'Updated 14 endpoint pages. Want me to open a PR?', kind: 'turn', question: null },
+  { id: 'a4', status: 'thinking', since: m(2), activity: '✻ Running load test against staging… (48s)', kind: null, question: null },
+  { id: 'a6', status: 'thinking', since: m(1), activity: '⏺ Update(src/styles/tokens.css)', kind: null, question: null },
+  { id: 'a8', status: 'thinking', since: m(3), activity: '⏺ Bash(npm test -- push)', kind: null, question: null },
+]
+function fakeWs(): WebSocket {
+  const fns: ((e: MessageEvent) => void)[] = []
+  return {
+    readyState: 1,
+    addEventListener: (_: string, fn: (e: MessageEvent) => void) => { fns.push(fn) },
+    removeEventListener: () => {},
+    send: (raw: string) => { if (JSON.parse(raw).type === 'peek') setTimeout(() => fns.forEach(f => f({ data: JSON.stringify({ type: 'peek', items: PEEK }) } as MessageEvent))) },
+  } as unknown as WebSocket
+}
+function AgentsScene() {
+  const [ws] = useState(fakeWs)
+  const [ready, setReady] = useState(false)
+  useEffect(() => { stubFetch(); setReady(true) }, [])
+  if (!ready) return null
+  const noop = () => {}
+  const live: LiveSessionInfo[] = AGENTS.map(([id, , dir]) => ({ id, cwd: `/Users/you/code/${dir}`, gitRoot: null, status: (PEEK.find(p => p.id === id)?.status ?? 'idle') as LiveSessionInfo['status'],
+    claudeSessionId: null, createdAt: m(60), prUrl: null, orgId: 'default', backend: 'claude' }))
+  return (
+    <div className="fixed inset-0 flex bg-[#0d1117] text-white">
+      <div className="h-screen flex-shrink-0">
+      <Sidebar tab="live" onTab={noop} viewMode="agents" liveSessions={live} orgs={ORGS} activeOrgId="default" onSwitchOrg={noop} historySessions={[]} historyLoading={false}
+        activeSessionId={null} selectedHistoryId={null} onAttachLive={noop} onKillLive={noop} onDeleteLive={noop} onRemoveWorktree={noop}
+        onReview={noop} onResumeLive={noop} onResumeAll={noop} onCompact={noop} onSetRemote={noop} onNewSession={noop}
+        onSelectHistory={noop} onDeleteSession={noop} inbox={null} inboxLoading={false} inboxRefreshing={false} onRefreshInbox={noop}
+        onOpenPrDashboard={noop} meetings={[]} selectedMeetingId={null} onSelectMeeting={noop} onRecordMeeting={noop}
+        onOpenMeetingLibrary={noop} pipelines={[]} onOrgsChanged={noop} onRenameLive={noop} notes={[]} setNotes={noop}
+        onOpenNotes={noop} onOpenSkills={noop} onOpenSettings={noop} onOpenBoard={noop} onOpenAgents={noop} onOpenAutomations={noop} onHome={noop}
+        selectedNoteId={null} selectedSkill={null} skillsVersion={0} onAutomate={noop} usage={null} onOpenUsage={noop} />
+      </div>
+      <div className="flex-1 relative">
+        <AgentsView ws={ws} ids={AGENTS.map(a => a[0])} nameOf={id => AGENTS.find(a => a[0] === id)?.[1] ?? id}
+          folderOf={id => AGENTS.find(a => a[0] === id)?.[2] ?? ''} onOpen={noop} onReply={noop} />
+      </div>
+    </div>
+  )
+}
+
 export default function Demo() {
   const [scene, setScene] = useState<string | null>(null)
   useEffect(() => { setScene(new URLSearchParams(location.search).get('scene') ?? 'pipeline') }, [])
   if (process.env.NEXT_PUBLIC_POLYERGON_ENV !== 'dev') notFound()
   if (scene === 'board') return <BoardScene />
+  if (scene === 'agents') return <AgentsScene />
   if (scene === 'sessions') return <SessionsScene dialog={new URLSearchParams(location.search).get('dialog') === '1'} />
   if (!scene) return null
   const noop = () => {}
