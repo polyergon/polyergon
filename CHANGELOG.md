@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.1.22
+
+- **Anonymous usage count:** once a day the app sends a random install ID, its version, the macOS version and how it was installed, so we can count active installs. Nothing else is sent. Turn it off in Settings → Usage count, or set `DO_NOT_TRACK=1`. Git checkouts never send it.
+
 ## 0.1.21
 
 - **New app layout:** an icon rail on the left (Live, History, PRs, Agents, Board, Automations, Meetings and more, with badges for what needs you), tabs for open sessions, and a status bar.
