@@ -33,7 +33,7 @@ async function unsubscribe(url, env) {
 // Count installer runs and Mac app downloads per day. Query:
 // npx wrangler d1 execute polyergon-subscribers --remote --command "SELECT * FROM downloads ORDER BY day DESC"
 function countDownload(url, env) {
-  const kind = url.pathname === '/install.sh' ? 'install.sh' : url.pathname.endsWith('.zip') ? 'mac-app' : null
+  const kind = url.pathname === '/install.sh' ? 'install.sh' : url.pathname === '/download/Polyergon-Installer.zip' ? 'mac-app' : null
   if (!kind) return
   return env.DB.prepare('INSERT INTO downloads (day, kind, count) VALUES (date(\'now\'), ?, 1) ON CONFLICT(day, kind) DO UPDATE SET count = count + 1').bind(kind).run().catch(() => {})
 }
