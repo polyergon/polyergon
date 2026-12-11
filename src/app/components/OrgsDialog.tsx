@@ -2,8 +2,8 @@
 import { useState } from 'react'
 import type { Org } from '@/lib/orgRegistry'
 
-type Draft = { name: string; configDir: string; model: string; githubOrgs: string }
-const toDraft = (o?: Org): Draft => ({ name: o?.name ?? '', configDir: o?.configDir ?? '', model: o?.model ?? '', githubOrgs: (o?.githubOrgs ?? []).join(', ') })
+type Draft = { name: string; configDir: string; model: string; githubOrgs: string; env: string }
+const toDraft = (o?: Org): Draft => ({ name: o?.name ?? '', configDir: o?.configDir ?? '', model: o?.model ?? '', githubOrgs: (o?.githubOrgs ?? []).join(', '), env: Object.entries(o?.env ?? {}).map(([k, v]) => `${k}=${v}`).join('\n') })
 
 // Add, edit and remove orgs. An org = its own Claude config folder (account),
 // default model, and the GitHub owners whose PRs belong to it.
@@ -26,15 +26,17 @@ export function OrgsDialog({ orgs, onClose, onChanged }: { orgs: Org[]; onClose:
       ...(isDefault ? {} : { configDir: draft.configDir.trim() }),
       model: draft.model,
       githubOrgs: draft.githubOrgs.split(',').map(s => s.trim()).filter(Boolean),
+      env: draft.env,
     }
     const r = editing === 'new'
       ? await fetch('/api/orgs', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
       : await fetch(`/api/orgs/${editing}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) })
     const d = await r.json().catch(() => ({}))
     if (!r.ok) { setError(d.error ?? 'Could not save'); return }
-    // POST only takes name/folder/model; set GitHub owners with a follow-up edit
-    if (editing === 'new' && body.githubOrgs.length) {
-      await fetch(`/api/orgs/${d.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ githubOrgs: body.githubOrgs }) })
+    // POST only takes name/folder/model; set GitHub owners and env with a follow-up edit
+    if (editing === 'new' && (body.githubOrgs.length || body.env.trim())) {
+      const r2 = await fetch(`/api/orgs/${d.id}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ githubOrgs: body.githubOrgs, env: body.env }) })
+      if (!r2.ok) { setError((await r2.json().catch(() => ({}))).error ?? 'Could not save'); setEditing(d.id); onChanged(); return }
     }
     setEditing(null); onChanged()
   }
@@ -65,6 +67,11 @@ export function OrgsDialog({ orgs, onClose, onChanged }: { orgs: Org[]; onClose:
       <label className="block text-xs text-gray-400">GitHub orgs for the PR inbox (optional, comma-separated)
         <input value={draft.githubOrgs} onChange={e => setDraft({ ...draft, githubOrgs: e.target.value })} placeholder="acme, acme-labs" className={input} />
       </label>
+      <label className="block text-xs text-gray-400">Environment (optional, one KEY=value per line)
+        <textarea value={draft.env} onChange={e => setDraft({ ...draft, env: e.target.value })} rows={3} spellCheck={false}
+          placeholder={'ANTHROPIC_BASE_URL=http://127.0.0.1:3456\nANTHROPIC_AUTH_TOKEN=…'} className={`${input} font-mono`} />
+        <span className="text-[11px] text-gray-500">Set for every session in this org, e.g. to route through claude-code-router or LiteLLM, or use Bedrock. Applies to sessions started or resumed after you save.</span>
+      </label>
       <div className="flex justify-end gap-2">
         <button onClick={() => setEditing(null)} className="px-3 py-1.5 text-xs text-gray-400 hover:text-white">Cancel</button>
         <button onClick={save} className="px-3 py-1.5 text-xs rounded-md bg-blue-600 hover:bg-blue-500">{editing === 'new' ? 'Add org' : 'Save'}</button>
@@ -85,7 +92,7 @@ export function OrgsDialog({ orgs, onClose, onChanged }: { orgs: Org[]; onClose:
               <div className="flex items-center gap-2">
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium">{o.name}</p>
-                  <p className="text-[11px] text-gray-500 font-mono truncate">{o.configDir ?? '~/.claude (Claude Code default)'}{o.model ? ` · ${o.model}` : ''}{o.githubOrgs?.length ? ` · GitHub: ${o.githubOrgs.join(', ')}` : ''}</p>
+                  <p className="text-[11px] text-gray-500 font-mono truncate">{o.configDir ?? '~/.claude (Claude Code default)'}{o.model ? ` · ${o.model}` : ''}{o.githubOrgs?.length ? ` · GitHub: ${o.githubOrgs.join(', ')}` : ''}{o.env && Object.keys(o.env).length ? ` · env: ${Object.keys(o.env).join(', ')}` : ''}</p>
                 </div>
                 <button onClick={() => open(o.id)} className="text-xs px-2.5 py-1 rounded-md border border-gray-700 hover:bg-gray-800">Edit</button>
                 {o.id !== 'default' && (confirmId === o.id

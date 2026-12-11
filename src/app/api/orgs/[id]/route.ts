@@ -1,6 +1,6 @@
 export const dynamic = 'force-dynamic' // never prerender: reads live local state
 import { NextRequest, NextResponse } from 'next/server'
-import { orgRegistry } from '@/lib/orgRegistry'
+import { orgRegistry, parseEnvLines } from '@/lib/orgRegistry'
 
 type Ctx = { params: Promise<{ id: string }> }
 
@@ -21,6 +21,12 @@ export async function PUT(req: NextRequest, props: Ctx) {
   if (body.githubOrgs !== undefined) {
     if (!Array.isArray(body.githubOrgs) || !body.githubOrgs.every(g => typeof g === 'string')) return NextResponse.json({ error: 'githubOrgs must be a list' }, { status: 400 })
     patch.githubOrgs = (body.githubOrgs as string[]).map(g => g.trim()).filter(Boolean)
+  }
+  if (body.env !== undefined) {
+    if (typeof body.env !== 'string') return NextResponse.json({ error: 'env must be KEY=value lines' }, { status: 400 })
+    const env = parseEnvLines(body.env)
+    if (typeof env === 'string') return NextResponse.json({ error: env }, { status: 400 })
+    patch.env = env
   }
   const org = orgRegistry.update(params.id, patch)
   return org ? NextResponse.json(org) : NextResponse.json({ error: 'not found' }, { status: 404 })

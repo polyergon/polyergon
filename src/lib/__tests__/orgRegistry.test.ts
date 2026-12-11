@@ -1,4 +1,4 @@
-import { OrgRegistry, DEFAULT_ORG_ID } from '../orgRegistry'
+import { OrgRegistry, DEFAULT_ORG_ID, parseEnvLines } from '../orgRegistry'
 import { mkdtempSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -40,5 +40,15 @@ describe('OrgRegistry', () => {
     new OrgRegistry(persistFile)
     const reloaded = new OrgRegistry(persistFile)
     expect(reloaded.list().filter(o => o.id === DEFAULT_ORG_ID)).toHaveLength(1)
+  })
+})
+
+describe('parseEnvLines', () => {
+  test('reads KEY=value lines, skips blanks and comments, keeps = in values', () => {
+    expect(parseEnvLines('# router\nANTHROPIC_BASE_URL=http://127.0.0.1:3456\n\n TOKEN=a=b \n')).toEqual({ ANTHROPIC_BASE_URL: 'http://127.0.0.1:3456', TOKEN: 'a=b' })
+  })
+  test('rejects a line that is not KEY=value', () => {
+    expect(typeof parseEnvLines('not an env line')).toBe('string')
+    expect(typeof parseEnvLines('1BAD=x')).toBe('string')
   })
 })

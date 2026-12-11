@@ -16,6 +16,23 @@ export interface Org {
   // The Claude plan behind this org — lets the usage dashboard show actual
   // subscription cost vs API-equivalent value extracted (ROI)
   plan?: { name?: string; monthlyUSD?: number }
+  // Extra env for every session in this org, e.g. ANTHROPIC_BASE_URL for a
+  // router (claude-code-router, LiteLLM) or CLAUDE_CODE_USE_BEDROCK=1
+  env?: Record<string, string>
+}
+
+// "KEY=value" lines → env object. Blank lines and # comments are skipped.
+// Returns an error string for a line that isn't KEY=value.
+export function parseEnvLines(text: string): Record<string, string> | string {
+  const env: Record<string, string> = {}
+  for (const raw of text.split('\n')) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const m = line.match(/^([A-Za-z_][A-Za-z0-9_]*)=(.*)$/)
+    if (!m) return `Not KEY=value: ${line.slice(0, 40)}`
+    env[m[1]] = m[2]
+  }
+  return env
 }
 
 export const DEFAULT_ORG_ID = 'default'
@@ -81,7 +98,7 @@ export class OrgRegistry {
     return org
   }
 
-  update(id: string, patch: Partial<Pick<Org, 'name' | 'configDir' | 'model' | 'githubOrgs'>>): Org | undefined {
+  update(id: string, patch: Partial<Pick<Org, 'name' | 'configDir' | 'model' | 'githubOrgs' | 'env'>>): Org | undefined {
     const org = this.get(id)
     if (!org) return undefined
     const next = { ...org, ...patch, id }

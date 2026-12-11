@@ -12,6 +12,7 @@ import { getBackend, type BackendSpec } from './backends'
 import { autoCompactEnv, getSettings } from './settingsStore'
 import { claudeAuthEnv } from './claudeAuth'
 import { localeEnv } from './localeEnv'
+import { orgRegistry } from './orgRegistry'
 
 const UUID_JSONL = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$/i
 
@@ -196,6 +197,8 @@ export function spawnSession(id: string, cwd: string, resumeId?: string, configD
       // Native auto-compact threshold (Settings ⚙). Claude-only env; read per spawn.
       ...(backend.id === 'claude' ? { ...autoCompactEnv(), ...claudeAuthEnv() } : {}),
       ...(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}),
+      // Org's own env last so it wins (Orgs dialog → Environment)
+      ...orgRegistry.get(liveSessionStore.get(id)?.orgId ?? '')?.env,
     },
   })
 

@@ -47,7 +47,7 @@ Open the PR → ask for review → fix review comments → fix CI → merge → 
 Live transcript (**free, offline local Whisper**, or OpenAI/Azure, any language), running notes, Q&A and a summary you can send to Slack.
 
 ### More
-Separate **orgs** (Claude login or API key, Slack, skills per org), skills and plugins, your PRs, usage and cost, notes with reminders, a Home dashboard, and **install as an app** with its own notifications.
+Separate **orgs** (Claude login or API key, Slack, skills and environment variables per org, e.g. to route one org through claude-code-router, LiteLLM or Bedrock), skills and plugins, your PRs, usage and cost, notes with reminders, a Home dashboard, and **install as an app** with its own notifications.
 
 ## Requirements
 
