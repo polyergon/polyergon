@@ -589,6 +589,7 @@ class PipelineEngine {
 
     // Refresh every open PR, then pick at most one thing for the session to do
     for (const t of p.prs.filter(t => OPEN_TRACK.includes(t.state) && !t.closed)) {
+      if (!ACTIVE_PHASES.includes(p.phase)) return // stopped mid-poll
       const pr = await prSnapshot(t.url, t.review?.reviewers ?? [])
       if (!pr) continue
       const wasFailing = t.view?.checks === 'failing' // suggest CI fixes once per failure, not every poll
