@@ -32,11 +32,12 @@ let me: Promise<string> | null = null
 const myLogin = () => (me ??= gh(['api', 'user', '-q', '.login']).catch(() => { me = null; return '' }))
 
 // Keeps the URLs that are open PRs you authored (sessions mention other people's too).
-export async function openAndMine(urls: string[]): Promise<string[]> {
+// createdSince (ms): only PRs opened after it, e.g. ones the session just made.
+export async function openAndMine(urls: string[], createdSince = 0): Promise<string[]> {
   const login = await myLogin()
   if (!login || !urls.length) return []
-  const open = await Promise.all(urls.map(u => gh(['pr', 'view', u, '--json', 'state,author', '-q', '.state + " " + .author.login'])
-    .then(o => o === `OPEN ${login}` ? u : null).catch(() => null)))
+  const open = await Promise.all(urls.map(u => gh(['pr', 'view', u, '--json', 'state,author,createdAt', '-q', '.state + " " + .author.login + " " + .createdAt'])
+    .then(o => { const [state, author, created] = o.split(' '); return state === 'OPEN' && author === login && Date.parse(created) >= createdSince ? u : null }).catch(() => null)))
   return open.filter((u): u is string => !!u)
 }
 

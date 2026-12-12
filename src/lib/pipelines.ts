@@ -120,6 +120,8 @@ const FILE = join(DATA_DIR, 'pipelines.json')
 const POLL_MS = 2 * 60_000
 const SETTLE_MS = 20_000 // a session must be quiet this long after we sent it work
 const SLACK_CHECK_MS = 10 * 60_000
+const SAVE_DEBOUNCE_MS = 2000
+const NEW_PR_WINDOW_MS = 30 * 60_000
 const WATCH_PRS_MS = 15_000 // new PR links in the transcript show up within this
 const QUIET_MS = 15_000 // session must stay 'waiting' this long before we type into it
 import { ACTIVE_PHASES, stepOf } from './pipelineView'
@@ -242,7 +244,7 @@ class PipelineEngine {
     setInterval(() => this.items.filter(p => ACTIVE_PHASES.includes(p.phase)).forEach(p => this.step(p.id, true)), POLL_MS)
     // New PR links in the transcript, read incrementally: on every status change and every 15s
     setInterval(() => this.items.filter(p => ACTIVE_PHASES.includes(p.phase)).forEach(p => void this.watchPrs(p)), WATCH_PRS_MS)
-    this.items.filter(p => ACTIVE_PHASES.includes(p.phase)).forEach(p => { this.step(p.id, true); void this.findOpenPrs(p) })
+    this.items.filter(p => ACTIVE_PHASES.includes(p.phase)).forEach(p => { this.step(p.id, true); if (!p.prs.length) void this.findOpenPrs(p) })
   }
 
   private prOffset = new Map<string, number>() // pipeline id → transcript bytes already read
@@ -258,7 +260,9 @@ class PipelineEngine {
     const fresh = found.urls.filter(u => !p.prs.some(t => t.url === u) && !this.prChecked.has(u))
     if (!fresh.length) return
     fresh.forEach(u => this.prChecked.add(u))
-    const mine = await openAndMine(fresh).catch(() => [] as string[])
+    // Only PRs opened in the last 30 min: ones this session just made. Older ones it
+    // merely mentions (PR lists, reviews) are someone else's work to track.
+    const mine = await openAndMine(fresh, Date.now() - NEW_PR_WINDOW_MS).catch(() => [] as string[])
     mine.forEach(u => this.prChecked.delete(u))
     let added = false
     for (const u of mine) if (ACTIVE_PHASES.includes(p.phase) && !p.prs.some(t => t.url === u)) { this.newPr(p, u); added = true }
@@ -316,9 +320,18 @@ class PipelineEngine {
   on(fn: (ev: PipelineEvent) => void) { this.listeners.add(fn); return () => { this.listeners.delete(fn) } }
   list(): Pipeline[] { return this.items }
 
+  // Coalesced: a poll over many PRs calls this once per PR, and each call sends
+  // the whole list to every browser. Notifications go out right away.
+  private saveTimer: NodeJS.Timeout | null = null
   private save(notify?: PipelineEvent['notify']) {
+    if (!notify) { this.saveTimer ??= setTimeout(() => this.flush(), SAVE_DEBOUNCE_MS); return }
+    this.flush(notify)
+  }
+
+  private flush(notify?: PipelineEvent['notify']) {
+    if (this.saveTimer) { clearTimeout(this.saveTimer); this.saveTimer = null }
     mkdirSync(DATA_DIR, { recursive: true })
-    writeFileSync(FILE, JSON.stringify(this.items, null, 2))
+    writeFileSync(FILE, JSON.stringify(this.items))
     this.listeners.forEach(fn => fn({ type: 'pipelines', items: this.items, notify }))
   }
 

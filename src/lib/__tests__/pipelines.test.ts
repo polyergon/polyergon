@@ -389,3 +389,13 @@ test('a green draft is marked ready on Auto (once per commit), and then sent for
   expect(postedTo).toEqual(['disc'])
   pipelineEngine.stop(p.id)
 })
+
+test('many saves in a row send the list to browsers once', () => {
+  const seen: unknown[] = []
+  const off = pipelineEngine.on((e: unknown) => seen.push(e))
+  for (let i = 0; i < 10; i++) pipelineEngine['save']()
+  expect(seen).toHaveLength(0)
+  pipelineEngine['flush']()
+  expect(seen).toHaveLength(1)
+  off()
+})
