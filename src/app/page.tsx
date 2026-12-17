@@ -54,7 +54,7 @@ export default function Home() {
   const { sessions, loading, deleteSession, refresh: refreshSessions } = useSessions()
   const { names: savedNames } = useSessionNames()
   const { permission: notificationPermission, enabled: notificationsOn, requestPermission: requestNotificationPermission, notifyNeedsInput } = useDesktopNotifications()
-  const { removeWorktree, sendToLive, ws, liveSessions, activeSessionId, lastCreatedId, sessionError, setSessionError, attachSession, createSession, resumeSession, resumeAllSessions, killLiveSession, compactSession, setRemote } = useTerminal()
+  const { archivedSessions, unarchiveSession, forgetArchived, removeWorktree, sendToLive, ws, liveSessions, activeSessionId, lastCreatedId, sessionError, setSessionError, attachSession, createSession, resumeSession, resumeAllSessions, killLiveSession, compactSession, setRemote } = useTerminal()
   const [reading, setReading] = useState(false)
   // Usage-limit and stall alerts from the server
   useEffect(() => {
@@ -316,7 +316,7 @@ export default function Home() {
   }
 
   function handleDeleteLive(id: string, claudeSessionId: string | null) {
-    killLiveSession(id)
+    killLiveSession(id, false)
     if (claudeSessionId) deleteSession(claudeSessionId)
   }
 
@@ -422,6 +422,9 @@ export default function Home() {
           sessionNameOverrides={sessionNameOverrides}
           onAttachLive={handleAttachLive}
           onKillLive={killLiveSession}
+          archivedSessions={archivedSessions}
+          onRestoreArchived={unarchiveSession}
+          onForgetArchived={forgetArchived}
           onRemoveWorktree={removeWorktree}
           onReview={id => setView({ mode: 'diff', liveId: id })}
           onDeleteLive={handleDeleteLive}

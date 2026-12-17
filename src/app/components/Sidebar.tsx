@@ -5,7 +5,7 @@ import { useState, useEffect, useLayoutEffect, useRef } from 'react'
 import { createPortal } from 'react-dom'
 import type { SessionSummary } from '@/lib/sessionStore'
 import type { SessionFolders } from '@/lib/sessionFolderStore'
-import type { LiveSessionInfo, SessionStatus } from '@/hooks/useTerminal'
+import type { LiveSessionInfo, SessionStatus, ArchivedSessionInfo } from '@/hooks/useTerminal'
 import type { PrSessionEntry, PrStatus } from '@/lib/prTypes'
 import type { PrInbox, InboxPr } from '@/lib/ghInbox'
 import { repoInOrg } from '@/lib/orgFilter'
@@ -63,6 +63,9 @@ interface Props {
   sessionNameOverrides?: Record<string, string>
   onAttachLive: (id: string) => void
   onKillLive: (id: string) => void
+  archivedSessions?: ArchivedSessionInfo[]
+  onRestoreArchived?: (id: string) => void
+  onForgetArchived?: (id: string) => void
   onRemoveWorktree: (id: string) => void
   onReview: (id: string) => void
   onDeleteLive: (id: string, claudeSessionId: string | null) => void
@@ -290,7 +293,7 @@ function InboxPrCard({ pr, isDismissed, onToggleDismiss, onAttachLive, onSelectH
   )
 }
 
-function getLiveSessionTitle(s: LiveSessionInfo, sessionNames: Record<string, string>, historySessions: SessionSummary[]): string {
+function getLiveSessionTitle(s: Pick<LiveSessionInfo, 'id' | 'cwd' | 'claudeSessionId'>, sessionNames: Record<string, string>, historySessions: SessionSummary[]): string {
   const historyMatch = s.claudeSessionId
     ? historySessions.find(h => h.sessionId === s.claudeSessionId)
     : undefined
@@ -377,7 +380,7 @@ function LiveSessionCard({ s, isActive, sessionNames, historySessions, cost, con
       ...(folderId ? [{ label: 'No folder', run: () => onMoveToFolder(s.id, null) }] : []),
       { label: '＋ New folder', run: () => onMoveToFolder(s.id, '__new') }] : []),
     'sep',
-    { label: 'Archive', hint: 'stops it, keeps history', run: () => onKillLive(s.id) },
+    { label: 'Archive', hint: 'stops it; restore from Archived', run: () => onKillLive(s.id) },
     ...(s.worktree ? [{ label: 'Remove worktree', danger: true, run: () => { if (window.confirm(`Remove the worktree for branch ${s.worktree!.branch}? The session stops and its folder is deleted. The branch and any commits stay. Uncommitted changes block this.`)) onRemoveWorktree(s.id) } }] : []),
     { label: 'Delete', danger: true, run: () => { if (window.confirm(`Delete "${title}"? It moves to a trash folder (not permanently gone), but stops the live process and disappears from both Live and History.`)) onDeleteLive(s.id, s.claudeSessionId) } },
   ]
@@ -486,6 +489,66 @@ function ContextMenu({ x, y, items, onClose }: { x: number; y: number; items: Me
   )
 }
 
+// Bottom of the Live pane: sessions taken off Live with Archive or /exit.
+// Restore puts one back on Live (same name and folder) and resumes it.
+const ARCHIVE_PAGE = 30
+
+function ArchivedSection({ items, open, onToggle, searching, sessionNames, historySessions, onRestore, onForget }: {
+  items: ArchivedSessionInfo[]
+  open: boolean
+  onToggle: () => void
+  searching: boolean
+  sessionNames: Record<string, string>
+  historySessions: SessionSummary[]
+  onRestore: (id: string) => void
+  onForget: (id: string) => void
+}) {
+  const [showAll, setShowAll] = useState(false)
+  const expanded = open || searching
+  const shown = showAll ? items : items.slice(0, ARCHIVE_PAGE)
+  const when = (t: number) => {
+    const d = new Date(t)
+    return d.toDateString() === new Date().toDateString()
+      ? d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      : d.toLocaleDateString([], { month: 'short', day: 'numeric' })
+  }
+  return (
+    <div className="mt-4 pt-2 border-t border-gray-800">
+      <button onClick={onToggle} className="w-full flex items-center gap-2 px-2 py-1 rounded-md text-gray-500 hover:bg-gray-800/60 hover:text-gray-300"
+        title="Sessions you archived. Restore puts one back on Live and resumes it.">
+        <span className={`text-[9px] text-gray-600 transition-transform ${expanded ? 'rotate-90' : ''}`}>▶</span>
+        <span className="text-[11px] uppercase tracking-wide font-semibold flex-1 text-left">Archived</span>
+        <span className="text-[11px] text-gray-600">{items.length}</span>
+      </button>
+      {expanded && (
+        <div className="flex flex-col gap-0.5 mt-1">
+          {items.length === 0 && <p className="text-[11px] text-gray-600 px-2 py-1">{searching ? 'No archived sessions match.' : 'Nothing archived in this org.'}</p>}
+          {shown.map(a => {
+            const title = getLiveSessionTitle(a, sessionNames, historySessions)
+            const folder = /\/General\/[^/]+$/.test(a.cwd) ? null : (a.cwd.split('/').at(-1) ?? null)
+            return (
+              <div key={a.id} className="group/arch flex items-center gap-2 px-2 py-1 rounded-md hover:bg-white/5">
+                <div className="flex-1 min-w-0">
+                  <div className="text-[13px] text-gray-400 truncate" title={title}>{title}</div>
+                  <div className="text-[11px] text-gray-600 truncate">{folder ? `${folder} · ` : ''}archived {when(a.archivedAt)}</div>
+                </div>
+                <button onClick={() => onRestore(a.id)} title="Put it back on Live and resume where it left off"
+                  className="flex-shrink-0 text-[11px] text-blue-400 hover:text-blue-200">Restore</button>
+                <button onClick={() => onForget(a.id)} title="Remove from this list. The conversation stays in History."
+                  aria-label="Remove from archived list"
+                  className="flex-shrink-0 opacity-0 group-hover/arch:opacity-100 focus:opacity-100 text-gray-600 hover:text-red-400 text-xs">✕</button>
+              </div>
+            )
+          })}
+          {items.length > shown.length && (
+            <button onClick={() => setShowAll(true)} className="text-[11px] text-gray-500 hover:text-gray-300 px-2 py-1 text-left">Show all {items.length}</button>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function useLocalStorage<T>(key: string, initial: T): [T, (v: T) => void] {
   // Initialize with the default and load the saved value after mount —
   // reading localStorage in the initializer makes the server-rendered HTML
@@ -557,7 +620,7 @@ function FolderIcon({ open }: { open: boolean }) {
   )
 }
 
-export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId, onSwitchOrg, historySessions, historyLoading, activeSessionId, selectedHistoryId, sessionNameOverrides, onAttachLive, onKillLive, onDeleteLive, onRemoveWorktree, onReview, onResumeLive, onResumeAll, onCompact, onSetRemote, onNewSession, onSelectHistory, onDeleteSession, inbox, inboxLoading, inboxRefreshing, onRefreshInbox, onOpenPrDashboard, meetings, selectedMeetingId, onSelectMeeting, onRecordMeeting, onOpenMeetingLibrary, pipelines, onOrgsChanged, onRenameLive, notes, setNotes, onOpenNotes, onOpenSkills, onOpenSlack, onOpenSettings, onOpenBoard, onOpenAgents, onOpenAutomations, onHome, selectedNoteId, selectedSkill, skillsVersion, onAutomate, usage, onOpenUsage }: Props) {
+export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId, onSwitchOrg, historySessions, historyLoading, activeSessionId, selectedHistoryId, sessionNameOverrides, onAttachLive, onKillLive, archivedSessions = [], onRestoreArchived, onForgetArchived, onDeleteLive, onRemoveWorktree, onReview, onResumeLive, onResumeAll, onCompact, onSetRemote, onNewSession, onSelectHistory, onDeleteSession, inbox, inboxLoading, inboxRefreshing, onRefreshInbox, onOpenPrDashboard, meetings, selectedMeetingId, onSelectMeeting, onRecordMeeting, onOpenMeetingLibrary, pipelines, onOrgsChanged, onRenameLive, notes, setNotes, onOpenNotes, onOpenSkills, onOpenSlack, onOpenSettings, onOpenBoard, onOpenAgents, onOpenAutomations, onHome, selectedNoteId, selectedSkill, skillsVersion, onAutomate, usage, onOpenUsage }: Props) {
   // Search text is remembered per org, so switching orgs and back restores
   // whatever you'd typed in each
   const [searchByOrg, setSearchByOrg] = useState<Record<string, string>>({})
@@ -582,6 +645,7 @@ export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId,
   const [sessionGroupOverrides, setSessionGroupOverrides] = useLocalStorage<Record<string, string>>('claude-session-group-overrides', {})
   const [liveOrder, setLiveOrder] = useLocalStorage<string[]>('claude-live-order', [])
   const [liveSort, setLiveSort] = useLocalStorage<'custom' | 'recent' | 'name'>('claude-live-sort', 'custom')
+  const [archivedOpen, setArchivedOpen] = useLocalStorage<boolean>('claude-archived-open', false)
   // Folders for live sessions, stored on the server so every browser sees them
   const [sf, setSf] = useState<SessionFolders>({ folders: [], assign: {} })
   const [newFolderId, setNewFolderId] = useState<string | null>(null)
@@ -716,6 +780,12 @@ export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId,
     const s = liveSessions.find(x => sf.assign[x.id] === f.id)
     return s ? (s.orgId ?? 'default') : null
   }
+  const orgArchived = archivedSessions.filter(a => inOrg(a.orgId)).filter(a => {
+    if (!search) return true
+    const q = search.toLowerCase()
+    return getLiveSessionTitle(a, sessionNames, historySessions).toLowerCase().includes(q) ||
+      (a.cwd.split('/').at(-1) ?? a.cwd).toLowerCase().includes(q)
+  })
   const orgFolders = sf.folders.filter(f => activeOrgId === 'all' || folderOrg(f) === activeOrgId)
   const foldersFor = (s: LiveSessionInfo) => sf.folders.filter(f => { const o = folderOrg(f); return !o || o === (s.orgId ?? 'default') })
 
@@ -1052,6 +1122,10 @@ export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId,
                 {orderedLive.filter(s => !folderOf(s.id)).map(renderLive)}
               </div>
           }
+          {onRestoreArchived && onForgetArchived && archivedSessions.some(a => inOrg(a.orgId)) && (
+            <ArchivedSection items={orgArchived} open={archivedOpen} onToggle={() => setArchivedOpen(!archivedOpen)} searching={!!search}
+              sessionNames={sessionNames} historySessions={historySessions} onRestore={onRestoreArchived} onForget={onForgetArchived} />
+          )}
         </div>
       )}
 

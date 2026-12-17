@@ -20,10 +20,23 @@ export interface LiveSessionInfo {
   stalledSince?: number | null // thinking with no progress since
 }
 
+// A session taken off Live with Archive (or /exit); Restore brings it back
+export interface ArchivedSessionInfo {
+  id: string
+  cwd: string
+  gitRoot: string | null
+  claudeSessionId: string
+  createdAt: number
+  archivedAt: number
+  orgId: string
+  backend?: string
+}
+
 export function useTerminal() {
   const wsRef = useRef<WebSocket | null>(null)
   const [ws, setWs] = useState<WebSocket | null>(null)
   const [liveSessions, setLiveSessions] = useState<LiveSessionInfo[]>([])
+  const [archivedSessions, setArchivedSessions] = useState<ArchivedSessionInfo[]>([])
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [activeStatus, setActiveStatus] = useState<SessionStatus>('idle')
   const [sessionError, setSessionError] = useState<string | null>(null)
@@ -59,6 +72,7 @@ export function useTerminal() {
         const msg = JSON.parse(event.data)
         if (msg.type === 'error') setSessionError(msg.message as string)
         if (msg.type === 'sessions') setLiveSessions(msg.sessions)
+        if (msg.type === 'archived') setArchivedSessions(msg.sessions)
         if (msg.type === 'status') {
           setActiveStatus(msg.status)
           setLiveSessions(prev => prev.map(s =>
@@ -181,8 +195,9 @@ export function useTerminal() {
     wsRef.current?.send(JSON.stringify({ type: 'compact', sessionId }))
   }, [])
 
-  const killLiveSession = useCallback((sessionId: string) => {
-    wsRef.current?.send(JSON.stringify({ type: 'kill', sessionId }))
+  // archive: false for Delete (its transcript goes to trash, nothing to restore)
+  const killLiveSession = useCallback((sessionId: string, archive = true) => {
+    wsRef.current?.send(JSON.stringify({ type: 'kill', sessionId, archive }))
     setLiveSessions(prev => prev.filter(s => s.id !== sessionId))
     if (activeSessionIdRef.current === sessionId) {
       setActiveSessionId(null)
@@ -190,10 +205,20 @@ export function useTerminal() {
     }
   }, [])
 
+  const unarchiveSession = useCallback((sessionId: string) => {
+    setArchivedSessions(prev => prev.filter(s => s.id !== sessionId))
+    wsRef.current?.send(JSON.stringify({ type: 'unarchive', sessionId }))
+  }, [])
+
+  const forgetArchived = useCallback((sessionId: string) => {
+    setArchivedSessions(prev => prev.filter(s => s.id !== sessionId))
+    wsRef.current?.send(JSON.stringify({ type: 'archive-forget', sessionId }))
+  }, [])
+
   // Your click only: text goes into that session when it's idle
   const sendToLive = useCallback((id: string, text: string) => {
     wsRef.current?.send(JSON.stringify({ type: 'send-to-live', id, text }))
   }, [])
 
-  return { removeWorktree, sendToLive, ws, liveSessions, activeSessionId, activeStatus, lastCreatedId, sessionError, setSessionError, createSession, resumeSession, resumeAllSessions, attachSession, killLiveSession, compactSession, restartSession, setRemote }
+  return { archivedSessions, unarchiveSession, forgetArchived, removeWorktree, sendToLive, ws, liveSessions, activeSessionId, activeStatus, lastCreatedId, sessionError, setSessionError, createSession, resumeSession, resumeAllSessions, attachSession, killLiveSession, compactSession, restartSession, setRemote }
 }
