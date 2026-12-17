@@ -2,7 +2,7 @@
 import { withOrg } from '@/lib/activeOrg'
 import { useState, useEffect, useRef, useCallback } from 'react'
 import dynamic from 'next/dynamic'
-import { Sidebar, listVisible, type SidebarTab } from './components/Sidebar'
+import { Sidebar, listVisible, findHistory, type SidebarTab } from './components/Sidebar'
 
 // xterm.js uses `window`/`self` — must not run on the server
 const Terminal = dynamic(() => import('./components/Terminal').then(m => ({ default: m.Terminal })), { ssr: false })
@@ -212,7 +212,7 @@ export default function Home() {
           const existing = dohTimersRef.current[s.id]
           if (existing) clearTimeout(existing)
           const sessionId = s.id
-          const historyMatch = s.claudeSessionId ? sessions.find(h => h.sessionId === s.claudeSessionId) : undefined
+          const historyMatch = s.claudeSessionId ? findHistory(sessions, s.claudeSessionId) : undefined
           const rawName = sessionNameOverrides[sessionId] || historyMatch?.firstUserMessage || s.cwd?.split('/').at(-1) || 'Session'
           const name = rawName.length > 80 ? rawName.slice(0, 80) + '…' : rawName
           const folder = s.cwd?.split('/').at(-1)
@@ -266,7 +266,7 @@ export default function Home() {
     window.addEventListener('keydown', on)
     return () => window.removeEventListener('keydown', on)
   }) // eslint-disable-line react-hooks/exhaustive-deps
-  const liveName = (id: string) => { const s = liveSessions.find(x => x.id === id); return (s && (savedNames[s.id] || (s.claudeSessionId && savedNames[s.claudeSessionId]) || sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session' }
+  const liveName = (id: string) => { const s = liveSessions.find(x => x.id === id); return (s && (savedNames[s.id] || (s.claudeSessionId && savedNames[s.claudeSessionId]) || sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || findHistory(sessions, s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session' }
   const orgLive = liveSessions.filter(s => activeOrgId === 'all' || (s.orgId ?? 'default') === activeOrgId)
   const fiveHour = Math.max(-1, ...Object.entries(limits?.orgs ?? {}).filter(([id]) => activeOrgId === 'all' || id === activeOrgId).map(([, o]) => o.fiveHour?.percent ?? -1))
 
@@ -374,7 +374,7 @@ export default function Home() {
   useEffect(() => { fetch(withOrg('/api/skills')).then(r => r.json()).then(d => { paletteSkills.current = d.skills ?? [] }).catch(() => {}) }, [skillsVersion, activeOrgId])
   const paletteItems = useCallback((): PaletteItem[] => {
     const nameOf = (id: string, claudeId: string | null, cwd: string) =>
-      sessionNameOverrides[id] || (claudeId && sessionNameOverrides[claudeId]) || sessions.find(h => h.sessionId === claudeId)?.firstUserMessage || cwd.split('/').at(-1) || 'Session'
+      sessionNameOverrides[id] || (claudeId && sessionNameOverrides[claudeId]) || findHistory(sessions, claudeId)?.firstUserMessage || cwd.split('/').at(-1) || 'Session'
     const liveIds = new Set(liveSessions.map(s => s.claudeSessionId))
     const day = (t: number | string) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
     return [
@@ -543,7 +543,7 @@ export default function Home() {
         )}
 
         {view.mode === 'slack' && <SlackInbox key={activeOrgId} onSendAgent={handleSlackAgent}
-          sessions={liveSessions.filter(s => s.claudeSessionId && (activeOrgId === 'all' || (s.orgId ?? 'default') === activeOrgId)).map(s => ({ id: s.id, resumeId: s.claudeSessionId!, cwd: s.cwd, label: (sessionNameOverrides[s.id] || sessionNameOverrides[s.claudeSessionId!] || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1) || 'Session').slice(0, 70) }))}
+          sessions={liveSessions.filter(s => s.claudeSessionId && (activeOrgId === 'all' || (s.orgId ?? 'default') === activeOrgId)).map(s => ({ id: s.id, resumeId: s.claudeSessionId!, cwd: s.cwd, label: (sessionNameOverrides[s.id] || sessionNameOverrides[s.claudeSessionId!] || findHistory(sessions, s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1) || 'Session').slice(0, 70) }))}
           onOpenSession={handleAttachLive}
           onAskSession={(id, m) => sendToLive(id, `${m.isDm ? `${m.author} sent me a Slack DM` : `${m.author} tagged me in Slack #${m.channel}`} about this work: ${m.permalink} . Read the message and its thread with the Slack connector, check it against what we did here, and draft a reply for me. Do not post anything to Slack until I approve it.`)} orgName={activeOrgId === 'all' ? 'Default' : orgs.find(o => o.id === activeOrgId)?.name ?? 'Default'} />}
 
@@ -556,8 +556,8 @@ export default function Home() {
             watcherCmd={watcherCmd}
             onNewWatcher={() => setShowWatcherDialog(true)}
             onEditWatcher={w => setEditWatcher(w)}
-            sessions={liveSessions.filter(s => s.claudeSessionId && (activeOrgId === 'all' || (s.orgId ?? 'default') === activeOrgId)).map(s => ({ id: s.id, label: (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1) || 'Session').slice(0, 70) }))}
-            nameOf={id => { const s = liveSessions.find(x => x.id === id); return (s && (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session' }}
+            sessions={liveSessions.filter(s => s.claudeSessionId && (activeOrgId === 'all' || (s.orgId ?? 'default') === activeOrgId)).map(s => ({ id: s.id, label: (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || findHistory(sessions, s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1) || 'Session').slice(0, 70) }))}
+            nameOf={id => { const s = liveSessions.find(x => x.id === id); return (s && (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || findHistory(sessions, s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session' }}
             onOpen={id => setAutomateFor(id)}
             onStop={stopPipeline}
             onRemove={removePipeline}
@@ -588,14 +588,14 @@ export default function Home() {
         {view.mode === 'diff' && (() => {
           const lid = view.liveId
           const s = liveSessions.find(x => x.id === lid)
-          const name = (s && (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session'
+          const name = (s && (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || findHistory(sessions, s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session'
           const prUrls = Array.from(new Set([...(s?.prUrl ? [s.prUrl] : []), ...pipelines.filter(p => p.liveId === lid).flatMap(p => p.prs.map(t => t.url))]))
           return <DiffPage key={lid} liveId={lid} sessionName={name} hasRepo={!!s?.gitRoot} prUrls={prUrls} onSend={text => sendToLive(lid, text)} onOpenSession={() => handleAttachLive(lid)} />
         })()}
         {view.mode === 'pipeline' && (() => {
           const lid = view.liveId
           const s = liveSessions.find(x => x.id === lid)
-          const name = (s && (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session'
+          const name = (s && (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || findHistory(sessions, s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session'
           return (
             <PipelinePage
               key={lid}
@@ -676,7 +676,7 @@ export default function Home() {
 
         {view.mode === 'empty' && (() => {
           const inOrg = (orgId?: string | null) => activeOrgId === 'all' || (orgId ?? 'default') === activeOrgId
-          const nameOf = (id: string) => { const s = liveSessions.find(x => x.id === id); return (s && (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session' }
+          const nameOf = (id: string) => { const s = liveSessions.find(x => x.id === id); return (s && (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || findHistory(sessions, s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1))) || 'Session' }
           const orgUsage = usage ? (activeOrgId === 'all' ? Object.values(usage.orgs) : [usage.orgs[activeOrgId]].filter(Boolean)) : []
           const dayStart = new Date().setHours(0, 0, 0, 0)
           return (
@@ -740,7 +740,7 @@ export default function Home() {
       {editWatcher && (
         <WatcherDialog
           initial={editWatcher}
-          sessions={liveSessions.filter(s => s.claudeSessionId && (s.orgId ?? 'default') === (editWatcher.orgId ?? 'default')).map(s => ({ id: s.id, label: (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1) || 'Session').slice(0, 70) }))}
+          sessions={liveSessions.filter(s => s.claudeSessionId && (s.orgId ?? 'default') === (editWatcher.orgId ?? 'default')).map(s => ({ id: s.id, label: (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || findHistory(sessions, s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1) || 'Session').slice(0, 70) }))}
           error={watcherError}
           onCreate={({ liveId, mode, intervalMin, knowledge, instructions }) => watcherCmd('watcher-update', { id: editWatcher.id, patch: { liveId, mode, intervalMin, knowledge, instructions } })}
           onClose={() => setEditWatcher(null)}
@@ -748,7 +748,7 @@ export default function Home() {
       )}
       {showWatcherDialog && (
         <WatcherDialog
-          sessions={liveSessions.filter(s => s.claudeSessionId && (activeOrgId === 'all' || (s.orgId ?? 'default') === activeOrgId)).map(s => ({ id: s.id, label: (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || sessions.find(h => h.sessionId === s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1) || 'Session').slice(0, 70) }))}
+          sessions={liveSessions.filter(s => s.claudeSessionId && (activeOrgId === 'all' || (s.orgId ?? 'default') === activeOrgId)).map(s => ({ id: s.id, label: (sessionNameOverrides[s.id] || (s.claudeSessionId && sessionNameOverrides[s.claudeSessionId]) || findHistory(sessions, s.claudeSessionId)?.firstUserMessage || s.cwd.split('/').at(-1) || 'Session').slice(0, 70) }))}
           error={watcherError}
           onCreate={input => watcherCmd('watcher-create', { ...input, orgId: activeOrgId === 'all' ? 'default' : activeOrgId })}
           onClose={() => setShowWatcherDialog(false)}

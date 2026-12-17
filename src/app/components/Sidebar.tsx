@@ -167,9 +167,23 @@ function formatRelativeDate(ms: number): string {
   return new Date(ms).toLocaleDateString()
 }
 
+// History has tens of thousands of sessions and titles are looked up for every
+// card on every render: index it once per list instead of scanning it each time
+const historyIndex = new WeakMap<SessionSummary[], Map<string, SessionSummary>>()
+export function findHistory(historySessions: SessionSummary[], id: string | null | undefined): SessionSummary | undefined {
+  if (!id) return undefined
+  let m = historyIndex.get(historySessions)
+  if (!m) {
+    m = new Map()
+    for (const h of historySessions) if (!m.has(h.sessionId)) m.set(h.sessionId, h) // first match, like .find
+    historyIndex.set(historySessions, m)
+  }
+  return m.get(id)
+}
+
 function getPrSessionTitle(e: PrSessionEntry, sessionNames: Record<string, string>, historySessions: SessionSummary[]): string {
   const key = e.sessionId
-  const historyMatch = key ? historySessions.find(h => h.sessionId === key) : undefined
+  const historyMatch = key ? findHistory(historySessions, key) : undefined
   const savedName = (e.liveId ? sessionNames[e.liveId] : undefined) ?? (key ? sessionNames[key] : undefined)
   return savedName
     ?? historyMatch?.firstUserMessage
@@ -291,9 +305,7 @@ function InboxPrCard({ pr, isDismissed, onToggleDismiss, onAttachLive, onSelectH
 }
 
 function getLiveSessionTitle(s: LiveSessionInfo, sessionNames: Record<string, string>, historySessions: SessionSummary[]): string {
-  const historyMatch = s.claudeSessionId
-    ? historySessions.find(h => h.sessionId === s.claudeSessionId)
-    : undefined
+  const historyMatch = s.claudeSessionId ? findHistory(historySessions, s.claudeSessionId) : undefined
   // Always use s.id as primary key — it never changes unlike claudeSessionId which is detected later
   const savedName = sessionNames[s.id] ?? (s.claudeSessionId ? sessionNames[s.claudeSessionId] : undefined)
   return savedName
