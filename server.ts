@@ -9,6 +9,7 @@ import { WebSocketServer, WebSocket } from 'ws'
 import { isAllowedRequest } from './src/lib/requestGuard'
 import { v4 as uuid } from 'uuid'
 import { liveSessionStore, LiveSessionStore } from './src/lib/liveSessionStore'
+import { archiveStore } from './src/lib/archiveStore'
 import { transcriptOf } from './src/lib/sessionPrs'
 import { forkTranscript } from './src/lib/fork'
 import { listSubagents, subagentsDir } from './src/lib/subagents'
@@ -137,6 +138,10 @@ app.prepare().then(async () => {
 
   const wss = new WebSocketServer({ noServer: true })
   const viewing = new Map<WebSocket, string>() // client → session it has open
+  const broadcastArchived = () => {
+    const msg = JSON.stringify({ type: 'archived', sessions: archiveStore.list() })
+    wss.clients.forEach(c => { if (c.readyState === WebSocket.OPEN) c.send(msg) })
+  }
 
   // Meeting events go to every connected client — a meeting isn't "attached"
   // like a terminal session; any open tab shows its state.
@@ -182,9 +187,12 @@ app.prepare().then(async () => {
   onAnyStatusChange((id, status) => { if (status === 'waiting') flushRename(id); slackWatchers.sessionStatus(id, status) })
   // /exit in a session = done with it: archive the card, like the Archive button
   onExitCommand(id => {
+    const s = liveSessionStore.get(id)
+    if (s) archiveStore.add(s)
     liveSessionStore.remove(id)
     const sessions = liveSessionStore.list().map(sessionView)
-    wss.clients.forEach(c => { if (c.readyState === WebSocket.OPEN) c.send(JSON.stringify({ type: 'sessions', sessions })) })
+    const archived = archiveStore.list()
+    wss.clients.forEach(c => { if (c.readyState === WebSocket.OPEN) { c.send(JSON.stringify({ type: 'sessions', sessions })); c.send(JSON.stringify({ type: 'archived', sessions: archived })) } })
   })
   pipelineEngine.on((ev) => {
     const msg = JSON.stringify(ev)
@@ -257,6 +265,7 @@ app.prepare().then(async () => {
 
       if (msg.type === 'list') {
         send({ type: 'sessions', sessions: liveSessionStore.list().map(sessionView) })
+        send({ type: 'archived', sessions: archiveStore.list() })
 
       } else if (msg.type === 'create') {
         const noCli = missingCli(msg.backend)
@@ -314,6 +323,8 @@ app.prepare().then(async () => {
         }
         const rawSessionId = msg.claudeSessionId as string
         if (!/^[a-f0-9-]{36}$/i.test(rawSessionId)) return
+        // Opened again from History or ⌘K: it's live now, so not archived any more
+        if (archiveStore.forgetClaudeSession(rawSessionId)) broadcastArchived()
         // If already live and running, just attach — don't spawn a second PTY
         const existing = liveSessionStore.list().find(s => s.claudeSessionId === rawSessionId)
         if (existing) {
@@ -431,11 +442,42 @@ app.prepare().then(async () => {
         if (liveSessionStore.get(target)) writeToSession(target, '/compact\r')
 
       } else if (msg.type === 'kill') {
+        // Archive (the default) keeps the card in the Archived list so it can be
+        // restored; Delete sends archive: false since its transcript goes to trash.
         const targetId = msg.sessionId as string
+        const target = liveSessionStore.get(targetId)
         killSession(targetId)
+        const archived = msg.archive !== false && !!target && archiveStore.add(target)
         liveSessionStore.remove(targetId)
         const updated = liveSessionStore.list().map(sessionView)
         wss.clients.forEach(c => { if (c.readyState === WebSocket.OPEN) c.send(JSON.stringify({ type: 'sessions', sessions: updated })) })
+        if (archived) broadcastArchived()
+
+      } else if (msg.type === 'unarchive') {
+        // Restore: back on Live under the same id (name and folder come back), resumed
+        const entry = archiveStore.list().find(s => s.id === msg.sessionId)
+        if (!entry) return
+        if (!existsSync(entry.cwd)) { send({ type: 'error', message: `Can't restore: the folder ${entry.cwd} no longer exists. The conversation is still in History.` }); return }
+        archiveStore.take(entry.id)
+        const already = liveSessionStore.list().find(s => s.claudeSessionId === entry.claudeSessionId)
+        if (already) {
+          send({ type: 'attached', id: already.id, cwd: already.cwd })
+          attachToSession(already.id)
+        } else {
+          const { archivedAt: _archivedAt, ...saved } = entry
+          const org = orgRegistry.get(entry.orgId)
+          liveSessionStore.add({ ...saved, createdAt: Date.now(), status: 'thinking' })
+          spawnSession(entry.id, entry.cwd, entry.claudeSessionId, org?.configDir ?? null, entry.model ?? org?.model, rcNameFor(entry), entry.backend, entry.rc)
+          send({ type: 'created', id: entry.id, cwd: entry.cwd, gitRoot: entry.gitRoot, orgId: entry.orgId, claudeSessionId: entry.claudeSessionId })
+          attachToSession(entry.id)
+        }
+        const updated = liveSessionStore.list().map(sessionView)
+        wss.clients.forEach(c => { if (c.readyState === WebSocket.OPEN) c.send(JSON.stringify({ type: 'sessions', sessions: updated })) })
+        broadcastArchived()
+
+      } else if (msg.type === 'archive-forget') {
+        // Off the Archived list only; the conversation stays in History
+        if (archiveStore.forget(msg.sessionId as string)) broadcastArchived()
 
       } else if (msg.type === 'worktree-remove') {
         // Stops the session, deletes its worktree folder (branch kept). Conversation stays in History.
