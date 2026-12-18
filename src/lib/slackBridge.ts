@@ -52,13 +52,29 @@ export function parseChannels(raw: string): SlackChannel[] {
   } catch { return [] }
 }
 
-export async function listSlackChannels(refresh = false, orgId: string = DEFAULT_ORG_ID): Promise<{ channels: SlackChannel[]; fetchedAt: number }> {
+// Pickers never wait on Slack: a cached list is returned at once, even when it's
+// over a day old, and refreshed in the background (one fetch per file at a time).
+const inFlight = new Map<string, Promise<unknown>>()
+async function cachedList<T extends { fetchedAt: number }>(file: string, refresh: boolean, hasItems: (d: T) => boolean, fetchFresh: () => Promise<T>): Promise<T> {
+  const load = () => {
+    let p = inFlight.get(file) as Promise<T> | undefined
+    if (!p) { p = fetchFresh().finally(() => inFlight.delete(file)); inFlight.set(file, p) }
+    return p
+  }
   if (!refresh) {
     try {
-      const cached = JSON.parse(readFileSync(orgFile('slack-channels', orgId), 'utf-8'))
-      if (Date.now() - cached.fetchedAt < CACHE_TTL_MS && cached.channels?.length) return cached
+      const cached = JSON.parse(readFileSync(file, 'utf-8')) as T
+      if (hasItems(cached)) {
+        if (Date.now() - cached.fetchedAt >= CACHE_TTL_MS) load().catch(() => {})
+        return cached
+      }
     } catch { /* no cache */ }
   }
+  return load()
+}
+
+export async function listSlackChannels(refresh = false, orgId: string = DEFAULT_ORG_ID): Promise<{ channels: SlackChannel[]; fetchedAt: number }> {
+  return cachedList(orgFile('slack-channels', orgId), refresh, d => !!d.channels?.length, async () => {
   const { result } = await runClaude(
     'Use the Slack connector to list every Slack channel I am a member of (public and private, not DMs). ' +
     'Page through all results. Respond with ONLY a JSON array, no prose: [{"id": "C123", "name": "channel-name"}, ...]',
@@ -69,18 +85,14 @@ export async function listSlackChannels(refresh = false, orgId: string = DEFAULT
   const data = { channels, fetchedAt: Date.now() }
   writeFileSync(orgFile('slack-channels', orgId), JSON.stringify(data))
   return data
+  })
 }
 
 export interface SlackPerson { id: string; name: string; handle?: string }
 
 // People in your workspace (no bots, no deactivated), for DM suggestions. Cached a day.
 export async function listSlackPeople(refresh = false, orgId: string = DEFAULT_ORG_ID): Promise<{ people: SlackPerson[]; fetchedAt: number }> {
-  if (!refresh) {
-    try {
-      const cached = JSON.parse(readFileSync(orgFile('slack-people', orgId), 'utf-8'))
-      if (Date.now() - cached.fetchedAt < CACHE_TTL_MS && cached.people?.length) return cached
-    } catch { /* no cache */ }
-  }
+  return cachedList(orgFile('slack-people', orgId), refresh, d => !!d.people?.length, async () => {
   const { result } = await runClaude(
     'Use the Slack connector to list the people in my Slack workspace: real people only, no bots, apps or deactivated accounts. ' +
     'Page through all results (up to 1000). Respond with ONLY a JSON array, no prose: [{"id": "U123", "name": "Full Name", "handle": "username"}, ...]',
@@ -98,6 +110,7 @@ export async function listSlackPeople(refresh = false, orgId: string = DEFAULT_O
   const data = { people, fetchedAt: Date.now() }
   writeFileSync(orgFile('slack-people', orgId), JSON.stringify(data))
   return data
+  })
 }
 
 // Meeting summary markdown → Slack mrkdwn
