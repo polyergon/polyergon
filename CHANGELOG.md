@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.23
+
+- **Faster typing with many sessions:** the sidebar no longer freezes the app for up to a third of a second each time a session changes state. Titles are looked up through an index instead of scanning the whole history for every card.
+- **Environment variables per org:** in Orgs, add `KEY=value` lines (one per line) that every session in that org starts with. Use it to route an org through claude-code-router, LiteLLM or Bedrock.
+- **Automations track only their own PRs:** an automation picks up only open PRs you created after it started, instead of every PR its session mentions. A stopped automation stops checking its PRs right away, and list updates to the browser are batched, so big automations no longer slow the app.
+
 ## 0.1.22
 
 - **Anonymous usage count:** once a day the app sends a random install ID, its version, the macOS version and how it was installed, so we can count active installs. Nothing else is sent. Turn it off in Settings → Usage count, or set `DO_NOT_TRACK=1`. Git checkouts never send it.
