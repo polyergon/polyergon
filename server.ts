@@ -24,6 +24,9 @@ import { sessionWatch } from './src/lib/sessionWatch'
 import { createWorktree, removeWorktree } from './src/lib/worktrees'
 import { updateTask, listTasks } from './src/lib/taskStore'
 import { factoryEngine, readFactory } from './src/lib/factory'
+import { DATA_DIR } from './src/lib/dataDir'
+import { runClaude } from './src/lib/meetingAssistant'
+import { listDecisions } from './src/lib/factoryDecisions'
 import { newChannelRequests, replyInThread } from './src/lib/slackBridge'
 import type { LiveSession } from './src/lib/liveSessionStore'
 
@@ -198,6 +201,25 @@ app.prepare().then(async () => {
     return listTasks().filter(t => t.liveId && !t.done && !withPrs.has(t.liveId) && isRunning(t.liveId)).length
   }
   factoryEngine.busyCount = factoryBuilding
+  factoryEngine.waitingOnYou = () => {
+    const mine = new Set(listTasks().filter(t => t.liveId && !t.done).map(t => t.liveId))
+    const steps = pipelineEngine.list().filter(p => mine.has(p.liveId) && (p.suggestion || p.prs.some(t => t.suggestion || t.state === 'needs-you'))).length
+    return steps + listDecisions().filter(d => d.status === 'open').length
+  }
+  // Supervisor hooks: a session counts as waiting once its screen has been quiet 15s
+  factoryEngine.waiting = id => {
+    const s = liveSessionStore.get(id)
+    if (s?.status !== 'waiting' || !isRunning(id) || Date.now() - (lastOutputAt.get(id) ?? 0) < 15_000) return null
+    const screen = screenText(id)
+    const q = parseScreenQuestion(screen)
+    const tail = screen.split('\n').map(l => l.trimEnd()).filter(l => l.trim()).slice(-25).join('\n')
+    return { kind: decisionKind(q), question: q?.text || tail, options: q?.options ?? [], screen }
+  }
+  factoryEngine.advise = (prompt, orgId) => {
+    const org = orgRegistry.get(orgId) ?? orgRegistry.get(DEFAULT_ORG_ID)
+    return runClaude(prompt, { cwd: DATA_DIR, configDir: org?.configDir ?? null, model: 'claude-sonnet-5-5', timeoutMs: 120_000 }).then(r => r.result)
+  }
+  factoryEngine.reply = (id, answer, menu) => { if (menu) writeToSession(id, answer); else submitLine(id, answer) }
   factoryEngine.readChannel = (ch, since, orgId) => newChannelRequests(ch, since, orgId)
   factoryEngine.ack = (link, text, orgId) => replyInThread(link, text, orgId)
   factoryEngine.start()

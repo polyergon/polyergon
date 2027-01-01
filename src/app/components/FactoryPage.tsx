@@ -9,6 +9,8 @@ import type { FactoryConfig } from '@/lib/factory'
 import type { SlackChannel } from '@/lib/slackBridge'
 import { AutoPresets, AUTO_ROWS } from './AutomateDialog'
 import { SlackChannelPicker } from './SlackChannelPicker'
+import { DecisionInbox, type StepCard } from './DecisionInbox'
+import type { Decision } from '@/lib/factoryDecisions'
 
 const NODE: Record<StageState, string> = {
   done: 'bg-emerald-500 border-emerald-400 text-emerald-950',
@@ -56,13 +58,15 @@ function Track({ stages, current, small, bare }: { stages: Stage[]; current: Sta
   )
 }
 
-export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks, initialPanel, onOpenSession, onReview, onAutomate, onAct }: {
+export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks, initialPanel, demoDecisions, initialInbox, onOpenSession, onReview, onAutomate, onAct }: {
   orgId: string
   folders: string[]
   liveSessions: LiveSessionInfo[]
   pipelines: Pipeline[]
   demoTasks?: Task[] // /demo only
   initialPanel?: 'pipeline' | 'sources' | null // /demo only
+  demoDecisions?: { open: Decision[]; auto: Decision[] } // /demo only
+  initialInbox?: boolean // /demo only
   onOpenSession: (liveId: string) => void
   onReview: (liveId: string) => void
   onAutomate: (liveId: string) => void
@@ -82,6 +86,11 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
   const [repo, setRepo] = useState('')
   const [compactPick, setCompact] = useState<boolean | null>(null)
   const [cfg, setCfg] = useState<FactoryConfig | null>(null)
+  const [fetchedDec, setDec] = useState<{ open: Decision[]; auto: Decision[] }>({ open: [], auto: [] })
+  const dec = demoDecisions ?? fetchedDec
+  const [inbox, setInbox] = useState(!!initialInbox)
+  const loadDec = useCallback(() => { if (demoDecisions) return; fetch('/api/factory/decisions').then(r => r.json()).then(setDec).catch(() => {}) }, [demoDecisions])
+  useEffect(() => { loadDec(); const t = setInterval(loadDec, 4000); return () => clearInterval(t) }, [loadDec])
   const loadCfg = useCallback(() => { fetch('/api/factory').then(r => r.json()).then(setCfg).catch(() => {}) }, [])
   useEffect(() => { loadCfg(); const t = setInterval(loadCfg, 15000); return () => clearInterval(t) }, [loadCfg])
 
@@ -109,6 +118,12 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
     (show === 'all' || kind(w) === show) && (!stage || w.current.id === stage) && (!repo || w.project === repo) &&
     (!q || `${w.title} ${w.epic ?? ''} ${w.lanes.map(l => l.label).join(' ')}`.toLowerCase().includes(q.toLowerCase())))
   const repos = Array.from(new Set(active.map(w => w.project))).sort()
+  const asked = new Set(dec.open.map(d => d.liveId))
+  const stepCards: StepCard[] = needsYou.filter(w => !(w.liveId && asked.has(w.liveId)) && !(w.current.id === 'build' && w.current.detail === 'Agent asks you something')).flatMap(w => {
+    const a = action(w)
+    return a ? [{ id: w.id, title: w.title, stage: w.current.label, detail: w.current.detail, since: w.updatedAt, label: a[0], act: a[1], open: w.liveId ? () => onOpenSession(w.liveId!) : undefined }] : []
+  })
+  const toDecide = dec.open.filter(d => d.status === 'open').length + stepCards.length
   const atStage = (id: string) => active.filter(w => w.current.id === id).length
   const groupOf = (w: WorkItem) => w.epic ?? w.project
   const groups = Array.from(new Set(visible.map(groupOf))).sort((a, b) => Number(!active.some(w => w.epic === a)) - Number(!active.some(w => w.epic === b)))
@@ -204,9 +219,14 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
 
   return (
     <div className="absolute inset-0 flex flex-col bg-gray-950 text-gray-100 overflow-y-auto">
+      {inbox && <DecisionInbox decisions={dec.open} steps={stepCards} auto={dec.auto} demo={!!demoDecisions} onClose={() => setInbox(false)} onOpenSession={id => { setInbox(false); onOpenSession(id) }}
+        onAnswer={async (id, body) => { await fetch('/api/factory/decisions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ...body }) }); loadDec() }} />}
       <header className="px-6 pt-5 pb-4 border-b border-gray-800/70">
-        <div className="flex items-baseline gap-3">
+        <div className="flex items-center gap-3">
           <h1 className="text-lg font-semibold">Factory</h1>
+          <button onClick={() => setInbox(true)} className={`ml-auto order-last text-sm px-3 py-1.5 rounded-lg font-medium ${toDecide ? 'bg-amber-400 text-black hover:bg-amber-300' : 'border border-gray-700 text-gray-400'}`}>
+            Decide · {toDecide}{dec.auto.length ? <span className="ml-2 text-xs opacity-70">{dec.auto.length} auto-answered</span> : null}
+          </button>
           <span className="text-xs text-gray-500">Say what to build. Watch it go from idea to merged PR.</span>
         </div>
         <div className="mt-3 flex gap-2">
@@ -368,6 +388,12 @@ function FactorySettings({ cfg, reload: load, folders, orgId, initialPanel = nul
             </div>
             <label className="flex items-center gap-2 text-xs text-gray-300" title="More at once uses more memory and reaches the Claude usage limit sooner">Build at most
               <input type="number" min={1} max={50} value={d.maxParallel} onChange={e => setDraft({ ...d, maxParallel: Number(e.target.value) })} className={`${input} w-16`} /> at once; the rest wait in the queue
+            </label>
+            <label className="flex items-center gap-2 text-xs text-gray-300" title="A separate agent answers low-risk questions (run tests, read files, the obvious technical choice). Production, deletes, secrets, messages to people, merges and product choices always come to you">
+              <input type="checkbox" checked={d.supervisor} onChange={e => setDraft({ ...d, supervisor: e.target.checked })} /> Supervisor answers safe questions for me
+            </label>
+            <label className="flex items-center gap-2 text-xs text-gray-300" title="Attention cap: new work waits while this many items wait on you">Pause new work when
+              <input type="number" min={1} max={100} value={d.maxWaiting} onChange={e => setDraft({ ...d, maxWaiting: Number(e.target.value) })} className={`${input} w-16`} /> items wait on me
             </label>
             <label className="flex items-center gap-2 text-xs text-gray-300">Fix rounds per PR
               <input type="number" min={1} max={10} value={d.maxRounds} onChange={e => setDraft({ ...d, maxRounds: Number(e.target.value) })} className={`${input} w-16`} />

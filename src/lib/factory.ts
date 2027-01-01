@@ -6,6 +6,7 @@ import { listTasks, addTask, updateTask, type Task } from './taskStore'
 import { DEFAULT_AUTO, type AutoSteps } from './pipelineView'
 import type { SlackChannel } from './slackBridge'
 import { queueOf } from './factoryView'
+import { listDecisions, openDecision, closeGone, updateDecision, advicePrompt, parseAdvice, autoAnswer, keyOf, type DecisionKind } from './factoryDecisions'
 
 // The Factory: work comes in (typed, a Slack channel, later Linear), lands as a
 // queued task, and the server starts it right away with the default pipeline.
@@ -18,6 +19,8 @@ export interface FactoryDefaults {
   slackChannel: SlackChannel | null // where each PR is posted for review
   postMergeChecks: string
   maxParallel: number // builds at once; the rest wait in the queue
+  supervisor: boolean // an agent answers safe questions for you; the rest go to your inbox
+  maxWaiting: number // attention cap: no new work starts while this many items wait on you
 }
 
 export interface FactorySource {
@@ -37,7 +40,7 @@ export interface FactorySource {
 
 export interface FactoryConfig { defaults: FactoryDefaults; sources: FactorySource[] }
 
-export const DEFAULT_FACTORY: FactoryDefaults = { auto: { ...DEFAULT_AUTO }, maxRounds: 3, slackChannel: null, postMergeChecks: '', maxParallel: 10 }
+export const DEFAULT_FACTORY: FactoryDefaults = { auto: { ...DEFAULT_AUTO }, maxRounds: 3, slackChannel: null, postMergeChecks: '', maxParallel: 10, supervisor: true, maxWaiting: 8 }
 const FILE = join(DATA_DIR, 'factory.json')
 
 export function readFactory(file = FILE): FactoryConfig {
@@ -97,9 +100,16 @@ class FactoryEngine {
   launch: (t: Task, defaults: FactoryDefaults) => string | null = () => 'Not ready'
   // Set by the server: how many Factory builds run now (a session working, no PR yet)
   busyCount: () => number = () => 0
+  // Set by the server: open decisions + pipeline steps that wait for your click
+  waitingOnYou: () => number = () => 0
   // Set by the server (Slack connector calls)
   readChannel: (channel: SlackChannel, sinceIso: string, orgId: string) => Promise<SlackRequest[]> = async () => []
   ack: (permalink: string, text: string, orgId: string) => Promise<void> = async () => {}
+  // Set by the server: what a Factory session waits for (null = not waiting), its advice call and the reply
+  waiting: (liveId: string) => { kind: DecisionKind; question: string; options: { n: string; label: string }[]; screen: string } | null = () => null
+  advise: (prompt: string, orgId: string) => Promise<string> = async () => ''
+  reply: (liveId: string, answer: string, menu: boolean) => void = () => {}
+  private advising = 0
   private busy = new Set<string>()
   private started = false
 
@@ -111,13 +121,15 @@ class FactoryEngine {
 
   tick() {
     const { defaults, sources } = readFactory()
-    let free = defaults.maxParallel - this.busyCount()
+    // Two caps: build slots, and your attention (new work would only add cards you can't get to)
+    let free = this.waitingOnYou() >= defaults.maxWaiting ? 0 : defaults.maxParallel - this.busyCount()
     for (const t of queueOf(listTasks())) {
       if (!t.now && free <= 0) break
       free--
       const err = this.launch(t, defaults)
       updateTask(t.id, err ? { queued: false, error: err } : { queued: false, error: undefined })
     }
+    this.supervise(defaults)
     for (const s of sources) {
       if (s.status !== 'running' || this.busy.has(s.id) || Date.now() - s.lastRunAt < s.intervalMin * 60_000) continue
       this.busy.add(s.id)
@@ -128,6 +140,36 @@ class FactoryEngine {
         .then(made => Promise.all(made.map(t => this.ack(t.source!.link!, `On it. I started working on this (Polyergon Factory) and will post the PR here.`, s.orgId).catch(() => {}))))
         .catch(e => updateSource(s.id, x => { x.lastRunAt = Date.now(); x.log.push({ t: Date.now(), text: `Could not read #${s.channel.name}: ${(e as Error).message}` }) }))
         .finally(() => this.busy.delete(s.id))
+    }
+  }
+
+  // Each waiting Factory session: the supervisor answers what is safe, the rest waits in your inbox
+  supervise(defaults: FactoryDefaults) {
+    const all = listDecisions()
+    for (const d of all.filter(x => x.status === 'answered' && !x.delivered && x.answer)) {
+      // Only into the same question: if the session moved on, your answer no longer applies
+      const w = this.waiting(d.liveId)
+      if (w && keyOf(d.liveId, w.question, w.options) === d.key) { this.reply(d.liveId, d.answer!, d.options.length > 0); updateDecision(d.id, { delivered: true }) }
+      else if (w || !listTasks().some(t => t.liveId === d.liveId && !t.done)) updateDecision(d.id, { status: 'gone' })
+    }
+    for (const t of listTasks().filter(x => x.liveId && !x.done)) {
+      const w = this.waiting(t.liveId!)
+      if (!w) { closeGone(t.liveId!, null); continue }
+      closeGone(t.liveId!, keyOf(t.liveId!, w.question, w.options))
+      if (this.advising >= 3) continue
+      const d = openDecision(t, t.liveId!, w.kind, w.question, w.options)
+      if (!d) continue
+      this.advising++
+      this.advise(advicePrompt(t, d, w.screen, all), t.orgId)
+        .then(text => {
+          const a = parseAdvice(text)
+          const auto = a && defaults.supervisor ? autoAnswer(a, d) : null
+          if (a?.action === 'none' && d.kind === 'turn') updateDecision(d.id, { status: 'gone', advice: a })
+          else if (auto) { this.reply(d.liveId, auto, d.options.length > 0); updateDecision(d.id, { status: 'auto', advice: a!, answer: auto, delivered: true, answeredAt: Date.now() }) }
+          else updateDecision(d.id, { status: 'open', ...(a ? { advice: a } : {}) })
+        })
+        .catch(() => updateDecision(d.id, { status: 'open' }))
+        .finally(() => { this.advising-- })
     }
   }
 }
