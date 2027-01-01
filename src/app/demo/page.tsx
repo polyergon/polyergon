@@ -97,12 +97,13 @@ function FactoryScene() {
   const withPr = (p: PrTrack, x: Partial<PrTrack> = {}, v: Partial<NonNullable<PrTrack['view']>> = {}): PrTrack => ({ ...p, ...x, view: { ...p.view!, ...v } })
   const tasks: Task[] = [
     task('f1', 'Retry failed invoice webhooks with exponential backoff', 180, { liveId: 'a1' }),
-    task('f2', 'Add idempotency keys to the payouts API', 240, { liveId: 'a2' }),
+    task('f2', 'Add idempotency keys to the payouts API', 240, { liveId: 'a2', epic: 'Payouts v2' }),
     task('f3', 'Fix currency rounding in the CSV export', 35, { liveId: 'a3' }),
     task('f4', 'Rate-limit the public export endpoint', 50, { liveId: 'a4' }),
     task('f5', 'Show refund status on the invoice page', 8, { liveId: 'a5' }),
     task('f6', 'Move session tokens to HttpOnly cookies', 120, { liveId: 'b1', cwd: API }),
-    task('f7', 'Paginate the audit log endpoint', 95, { liveId: 'b2', cwd: API }),
+    task('f7', 'Payout webhooks: send and verify signatures', 95, { liveId: 'b2', cwd: API, epic: 'Payouts v2' }),
+    task('f11', 'Payout status page for finance', 15, { epic: 'Payouts v2' }),
     task('f8', 'Add OpenTelemetry traces to the job runner', 3, { cwd: API }),
     task('f9', 'Upgrade the test runner to Node 22', 600, { liveId: 'a9', done: true, doneAt: m(300) }),
     task('f10', 'Remove the legacy v1 export route', 900, { liveId: 'b9', cwd: API, done: true, doneAt: m(500) }),
@@ -119,12 +120,16 @@ function FactoryScene() {
     shipIt('q2', 'a2', [withPr(pr(479, 'Add idempotency keys to the payouts API', 'in-review', 'failing', false, true))]),
     { ...shipIt('q4', 'a4', [], 'waiting-for-session'), suggestion: { kind: 'open-pr', text: '', at: m(2) } },
     shipIt('q6', 'b1', [slow(withPr(pr(212, 'Move session tokens to HttpOnly cookies', 'in-review', 'passing', false, true), {}, { requested: ['dan-k'] }))]),
-    shipIt('q7', 'b2', [], 'waiting-for-session'),
+    shipIt('q7', 'b2', [
+      slow(withPr(pr(215, 'Sign payout webhooks with HMAC', 'ready', 'passing', true, true), {}, { state: 'MERGED' })),
+      withPr(pr(491, 'Verify payout webhook signatures in ledger', 'working', 'pending', false, true)),
+      slow(withPr(pr(218, 'Document the webhook signature header', 'in-review', 'passing', false, false), {}, { requested: ['mira-osei'] })),
+    ]),
   ]
   return (
     <div className="fixed inset-0">
-      <FactoryPage orgId="all" folders={[REPO, API]} liveSessions={sessions} pipelines={pipelines} demoTasks={tasks}
-        onStart={noop} onOpenSession={noop} onReview={noop} onAutomate={noop} onAct={noop} />
+      <FactoryPage initialPanel={new URLSearchParams(location.search).get('panel') as 'pipeline' | 'sources' | null} orgId="all" folders={[REPO, API]} liveSessions={sessions} pipelines={pipelines} demoTasks={tasks}
+        onOpenSession={noop} onReview={noop} onAutomate={noop} onAct={noop} />
     </div>
   )
 }

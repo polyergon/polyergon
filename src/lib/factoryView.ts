@@ -14,6 +14,8 @@ export const STAGES: [StageId, string][] = [
 // What the Factory needs to know about the session behind a work item
 export interface SessionLite { id: string; status: string; limitResetAt?: number | null }
 
+export interface Lane { url: string; label: string; title: string; stages: Stage[]; current: Stage }
+
 export interface WorkItem {
   id: string
   title: string
@@ -22,7 +24,9 @@ export interface WorkItem {
   task: Task | null
   liveId: string | null
   pipeline: Pipeline | null
-  stages: Stage[]
+  epic: string | null // tasks that share an epic are grouped together
+  lanes: Lane[] // one track per PR; a pipeline can ship several
+  stages: Stage[] // overall: the PR furthest behind decides
   current: Stage // the stage to look at: first one not done
   updatedAt: number
 }
@@ -37,19 +41,50 @@ function laggingPr(p: Pipeline | null): PrTrack | null {
   return [...prs].sort((a, b) => order(a) - order(b))[0]
 }
 
-export function stagesOf(task: Task | null, s: SessionLite | undefined, p: Pipeline | null): Stage[] {
-  const st = (id: StageId, state: StageState, detail: string): Stage => ({ id, label: STAGES.find(x => x[0] === id)![1], state, detail })
-  const pr = laggingPr(p)
-  const v = pr?.view
+const st = (id: StageId, state: StageState, detail: string): Stage => ({ id, label: STAGES.find(x => x[0] === id)![1], state, detail })
+
+// One PR's own track: Pull request → Review → CI → Merge → Verify
+export function prStages(pr: PrTrack, p: Pipeline): Stage[] {
+  const v = pr.view
   const merged = v?.state === 'MERGED'
+  const out: Stage[] = [st('pr', 'done', `#${v?.number ?? pr.url.split('/').at(-1)}`)]
+  const approved = merged || v?.reviewDecision === 'APPROVED' || pr.state === 'ready'
+  const approver = v?.reviews.find(r => r.state === 'APPROVED')?.login
+  if (approved) out.push(st('review', 'done', approver ? `Approved by ${approver}` : 'Approved'))
+  else if (pr.state === 'working') out.push(st('review', 'active', 'Agent is fixing comments'))
+  else if (v?.reviewDecision === 'CHANGES_REQUESTED') out.push(st('review', pr.suggestion?.kind === 'review' ? 'needs-you' : 'failed', 'Changes requested'))
+  else if (v?.isDraft) out.push(st('review', 'needs-you', 'Still a draft'))
+  else out.push(st('review', 'active', v?.requested.length ? `Waiting for ${v.requested[0]}` : 'Waiting for reviewers'))
+
+  if (merged || v?.checks === 'passing' || v?.checks === 'none') out.push(st('ci', 'done', 'Checks passing'))
+  else if (v?.checks === 'failing') out.push(st('ci', pr.suggestion?.kind === 'ci' ? 'needs-you' : 'failed', 'Checks failing'))
+  else out.push(st('ci', 'active', 'Checks running'))
+
+  // Merge: always your click
+  if (merged) out.push(st('merge', 'done', 'Merged'))
+  else if (pr.state === 'ready') out.push(st('merge', 'needs-you', 'Ready: approve the merge'))
+  else out.push(st('merge', 'todo', ''))
+
+  // Verify: optional post-merge checks
+  if (!p.config.postMergeOn && !pr.postMergeRan) out.push(st('verify', 'skipped', 'Off'))
+  else if (!merged) out.push(st('verify', 'todo', ''))
+  else if (pr.state === 'done' || pr.postMergeRan) out.push(st('verify', 'done', 'Verified'))
+  else out.push(st('verify', 'active', 'Running post-merge checks'))
+  return out
+}
+
+export function stagesOf(task: Task | null, s: SessionLite | undefined, p: Pipeline | null): Stage[] {
+  const pr = laggingPr(p)
   const hasPr = !!pr
   const shipping = !!p || !!task?.ship
-  const out: Stage[] = [st('intake', 'done', task ? 'Typed task' : 'From a session')]
+  const out: Stage[] = [st('intake', 'done', task?.source?.kind === 'slack' ? `Slack${task.source.who ? ` · ${task.source.who}` : ''}` : task?.source?.kind === 'linear' ? 'Linear' : task ? 'Typed' : 'From a session')]
 
   // Build: the session doing the work
   const liveId = task?.liveId ?? p?.liveId ?? null
   if (task?.done && !hasPr) return [...out, st('build', 'done', 'Finished'), ...(['pr', 'review', 'ci', 'merge', 'verify'] as StageId[]).map(id => st(id, 'skipped', 'No PR'))]
   if (hasPr || p?.phase === 'opening-pr' || p?.suggestion?.kind === 'open-pr') out.push(st('build', 'done', 'Code written'))
+  else if (task?.queued && !liveId) out.push(st('build', 'active', 'Starting…'))
+  else if (task?.error && !liveId) out.push(st('build', 'failed', `Could not start: ${task.error}`))
   else if (!liveId) out.push(st('build', 'todo', 'Not started'))
   else if (!s) out.push(st('build', 'failed', 'Session stopped'))
   else if (s.limitResetAt) out.push(st('build', 'active', `Usage limit: resumes at ${new Date(s.limitResetAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`))
@@ -60,58 +95,31 @@ export function stagesOf(task: Task | null, s: SessionLite | undefined, p: Pipel
   if (!shipping) return [...out, ...(['pr', 'review', 'ci', 'merge', 'verify'] as StageId[]).map(id => st(id, 'skipped', 'Not shipped'))]
 
   // Pull request
-  if (hasPr) out.push(st('pr', 'done', `#${v?.number ?? pr!.url.split('/').at(-1)}${(p?.prs.length ?? 0) > 1 ? ` +${p!.prs.length - 1}` : ''}`))
+  if (hasPr) { /* its own track below */ }
   else if (p?.phase === 'opening-pr') out.push(st('pr', 'active', 'Opening the PR'))
   else if (p?.suggestion?.kind === 'open-pr') out.push(st('pr', 'needs-you', 'Approve opening the PR'))
   else out.push(st('pr', 'todo', 'Waits for the code'))
+  if (hasPr) return [...out, ...prStages(pr!, p!)]
 
-  // Review
-  const approved = merged || v?.reviewDecision === 'APPROVED' || pr?.state === 'ready'
-  if (!hasPr) out.push(st('review', 'todo', ''))
-  else if (approved) out.push(st('review', 'done', v?.reviews.find(r => r.state === 'APPROVED')?.login ? `Approved by ${v.reviews.find(r => r.state === 'APPROVED')!.login}` : 'Approved'))
-  else if (pr!.state === 'working') out.push(st('review', 'active', 'Agent is fixing comments'))
-  else if (v?.reviewDecision === 'CHANGES_REQUESTED') out.push(st('review', pr!.suggestion?.kind === 'review' ? 'needs-you' : 'failed', 'Changes requested'))
-  else if (v?.isDraft) out.push(st('review', 'needs-you', 'Still a draft'))
-  else out.push(st('review', 'active', v?.requested.length ? `Waiting for ${v.requested[0]}` : 'Waiting for reviewers'))
-
-  // CI
-  if (!hasPr) out.push(st('ci', 'todo', ''))
-  else if (merged || v?.checks === 'passing' || v?.checks === 'none') out.push(st('ci', 'done', 'Checks passing'))
-  else if (v?.checks === 'failing') out.push(st('ci', pr!.suggestion?.kind === 'ci' ? 'needs-you' : 'failed', 'Checks failing'))
-  else out.push(st('ci', 'active', 'Checks running'))
-
-  // Merge: always your click
-  if (merged) out.push(st('merge', 'done', 'Merged'))
-  else if (pr?.state === 'ready') out.push(st('merge', 'needs-you', 'Ready: approve the merge'))
-  else out.push(st('merge', 'todo', ''))
-
-  // Verify: optional post-merge checks
-  const verifyOn = !!p?.config.postMergeOn || !!pr?.postMergeRan
-  if (!verifyOn) out.push(st('verify', 'skipped', 'Off'))
-  else if (!merged) out.push(st('verify', 'todo', ''))
-  else if (pr!.state === 'done' || pr!.postMergeRan) out.push(st('verify', 'done', 'Verified'))
-  else out.push(st('verify', 'active', 'Running post-merge checks'))
-  return out
+  return [...out, ...(pr ? prStages(pr, p!).slice(1) : (['review', 'ci', 'merge', 'verify'] as StageId[]).map(id => st(id, id === 'verify' && !p?.config.postMergeOn ? 'skipped' : 'todo', id === 'verify' && !p?.config.postMergeOn ? 'Off' : '')))]
 }
+
+const repoOf = (url: string) => url.replace(/^https:\/\/github\.com\/[^/]+\//, '').replace(/\/pull\/\d+.*/, '')
+const lanesOf = (p: Pipeline | null): Lane[] => (p?.prs ?? []).filter(t => !t.closed).map(t => {
+  const stages = prStages(t, p!)
+  return { url: t.url, label: `${repoOf(t.url)}#${t.view?.number ?? t.url.split('/').at(-1)}`, title: t.view?.title ?? '', stages, current: currentOf(stages) }
+})
 
 const projectOf = (cwd: string | undefined) => !cwd || cwd === 'general' ? 'General' : cwd.split('/').filter(Boolean).at(-1) ?? cwd
 
-// Tasks plus Ship-it sessions that have no task, newest activity first
+// Factory work = tasks (typed, Slack, Linear); waiting on you first, then newest activity
 export function workItems(tasks: Task[], sessions: (SessionLite & { cwd?: string; gitRoot?: string | null })[], pipelines: Pipeline[]): WorkItem[] {
   const latest = (liveId: string | null) => liveId ? [...pipelines].reverse().find(p => p.liveId === liveId) ?? null : null
   const items: WorkItem[] = tasks.map(t => {
     const p = latest(t.liveId), s = sessions.find(x => x.id === t.liveId)
     const stages = stagesOf(t, s, p)
-    return { id: t.id, title: t.title, project: projectOf(t.cwd), createdAt: t.createdAt, task: t, liveId: t.liveId, pipeline: p, stages, current: currentOf(stages), updatedAt: Math.max(t.doneAt ?? 0, p?.updatedAt ?? 0, t.createdAt) }
+    return { id: t.id, title: t.title, project: projectOf(t.cwd), epic: t.epic?.trim() || null, lanes: lanesOf(p), createdAt: t.createdAt, task: t, liveId: t.liveId, pipeline: p, stages, current: currentOf(stages), updatedAt: Math.max(t.doneAt ?? 0, p?.updatedAt ?? 0, t.createdAt) }
   })
-  const taken = new Set(tasks.map(t => t.liveId).filter(Boolean))
-  for (const p of pipelines) {
-    if (taken.has(p.liveId) || p.phase === 'stopped') continue
-    taken.add(p.liveId)
-    const lp = latest(p.liveId)!, s = sessions.find(x => x.id === p.liveId)
-    const stages = stagesOf(null, s, lp)
-    items.push({ id: lp.id, title: laggingPr(lp)?.view?.title ?? 'Session with Ship it', project: projectOf(s?.gitRoot ?? s?.cwd), createdAt: lp.createdAt, task: null, liveId: lp.liveId, pipeline: lp, stages, current: currentOf(stages), updatedAt: lp.updatedAt })
-  }
   return items.sort((a, b) => RANK[a.current.state] - RANK[b.current.state] || b.updatedAt - a.updatedAt)
 }
 

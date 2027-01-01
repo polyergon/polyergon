@@ -42,14 +42,20 @@ test('plain chat task skips shipping stages', () => {
   expect(state(s)).toMatchObject({ build: 'done', pr: 'skipped', verify: 'skipped' })
 })
 
-test('work items: needs-you first, sessions without a task included once', () => {
+test('work items: tasks only, needs-you first, one lane per PR', () => {
   const items = workItems(
-    [task({ id: 'a', liveId: null, createdAt: 5 }), task({ id: 'b', liveId: 's1' })],
-    [{ id: 's1', status: 'waiting' }, { id: 's2', status: 'idle', cwd: '/r/api' }],
-    [pipe([pr()], { id: 'p2', liveId: 's2' }), pipe([pr()], { id: 'p2b', liveId: 's2' })],
+    [task({ id: 'a', liveId: null, createdAt: 5 }), task({ id: 'b', liveId: 's1', epic: 'E' })],
+    [{ id: 's1', status: 'idle' }, { id: 's2', status: 'idle' }],
+    [pipe([pr({ state: 'ready' }, { checks: 'passing' }), pr({ url: 'https://github.com/o/api/pull/9' })], { liveId: 's1' }), pipe([pr()], { id: 'p2', liveId: 's2' })],
   )
-  expect(items.map(i => i.id)).toEqual(['b', 'p2b', 'a'])
-  expect(items[1].project).toBe('api')
+  expect(items.map(i => i.id)).toEqual(['b', 'a'])
+  expect(items[0].epic).toBe('E')
+  expect(items[0].lanes.map(l => [l.label, l.current.id, l.current.state])).toEqual([['r#7', 'merge', 'needs-you'], ['api#7', 'review', 'active']])
+})
+
+test('queued task shows as starting, a launch error as failed', () => {
+  expect(currentOf(stagesOf(task({ liveId: null, queued: true }), undefined, null))).toMatchObject({ id: 'build', state: 'active', detail: 'Starting…' })
+  expect(currentOf(stagesOf(task({ liveId: null, error: 'No repo' }), undefined, null))).toMatchObject({ id: 'build', state: 'failed' })
 })
 
 test('a done task without a PR is finished', () => {

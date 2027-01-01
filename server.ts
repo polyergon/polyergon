@@ -23,6 +23,8 @@ import { startUsagePing } from './src/lib/installPing'
 import { sessionWatch } from './src/lib/sessionWatch'
 import { createWorktree, removeWorktree } from './src/lib/worktrees'
 import { updateTask } from './src/lib/taskStore'
+import { factoryEngine, readFactory } from './src/lib/factory'
+import { newChannelRequests, replyInThread } from './src/lib/slackBridge'
 import type { LiveSession } from './src/lib/liveSessionStore'
 
 // A missing CLI makes every session exit at once and sit "idle": say so instead.
@@ -141,6 +143,58 @@ app.prepare().then(async () => {
   // Meeting events go to every connected client — a meeting isn't "attached"
   // like a terminal session; any open tab shows its state.
   pipelineEngine.start()
+
+  // A new session (New session dialog, Board, Factory). A task with "ship" gets
+  // the Factory's default pipeline right away.
+  function startSession(o: { cwd?: string; worktree?: boolean; name?: string; orgId?: string; backend?: string; model?: string; rc?: boolean; prompt?: string; taskId?: string }): { id: string; cwd: string; gitRoot: string | null; orgId: string } | { error: string } {
+    const noCli = missingCli(o.backend)
+    if (noCli) return { error: noCli }
+    let cwd = o.cwd || process.env.HOME!
+    if (cwd === 'general') {
+      cwd = path.join(process.env.HOME!, 'General', uuid().slice(0, 8))
+      mkdirSync(cwd, { recursive: true })
+    }
+    if (!existsSync(cwd) || !statSync(cwd).isDirectory()) return { error: `Directory not found: ${cwd}` }
+    // Isolated copy: new branch + worktree folder for this session
+    let worktree: LiveSession['worktree']
+    if (o.worktree) {
+      try { worktree = createWorktree(cwd, o.name || path.basename(cwd)); cwd = worktree.path }
+      catch (e) { return { error: /not a git repository/i.test(String((e as { stderr?: Buffer }).stderr ?? e)) ? 'That folder is not a git repository, so it can\'t get its own worktree.' : `Could not create a worktree: ${(e as Error).message}` } }
+    }
+    const orgId = o.orgId || DEFAULT_ORG_ID
+    const org = orgRegistry.get(orgId)
+    const id = uuid()
+    const gitRoot = getGitRoot(cwd)
+    // Name shown in the Claude mobile app / claude.ai Remote Control list
+    const rcName = o.name || path.basename(cwd)
+    const backend = o.backend || DEFAULT_BACKEND
+    const model = o.model || org?.model || null
+    const rc = !!o.rc
+    liveSessionStore.add({ id, cwd, gitRoot, claudeSessionId: null, status: 'thinking', createdAt: Date.now(), prUrl: null, orgId, backend, model, rc, worktree })
+    spawnSession(id, cwd, undefined, org?.configDir ?? null, model, rcName, backend, rc)
+    if (o.taskId) {
+      const task = updateTask(o.taskId, { liveId: id })
+      if (task?.ship && gitRoot && backend === 'claude') {
+        const d = readFactory().defaults
+        pipelineEngine.create(id, { slackChannel: task.slackChannel ?? d.slackChannel, maxRounds: d.maxRounds, auto: d.auto, postMergeOn: d.auto.postMerge, postMergeChecks: d.postMergeChecks })
+      }
+    }
+    // First prompt: sent only once Claude is at its input prompt
+    if (o.prompt?.trim()) sendWhenReady(id, o.prompt.slice(0, 20000))
+    return { id, cwd, gitRoot, orgId }
+  }
+
+  factoryEngine.launch = t => {
+    const r = startSession({ cwd: t.cwd, worktree: t.worktree, name: t.title.slice(0, 60), orgId: t.orgId, prompt: t.details ? `${t.title}\n\n${t.details}` : t.title, taskId: t.id })
+    if ('error' in r) return r.error
+    sessionNameStore.set(r.id, t.title.slice(0, 60))
+    const sessions = liveSessionStore.list().map(sessionView)
+    wss.clients.forEach(c => { if (c.readyState === WebSocket.OPEN) c.send(JSON.stringify({ type: 'sessions', sessions })) })
+    return null
+  }
+  factoryEngine.readChannel = (ch, since, orgId) => newChannelRequests(ch, since, orgId)
+  factoryEngine.ack = (link, text, orgId) => replyInThread(link, text, orgId)
+  factoryEngine.start()
   slackWatchers.wake = (id) => {
     const s = liveSessionStore.get(id)
     if (!s?.claudeSessionId || missingCli(s.backend)) return false
@@ -259,50 +313,11 @@ app.prepare().then(async () => {
         send({ type: 'sessions', sessions: liveSessionStore.list().map(sessionView) })
 
       } else if (msg.type === 'create') {
-        const noCli = missingCli(msg.backend)
-        if (noCli) { send({ type: 'error', message: noCli }); return }
-        let cwd = (msg.cwd as string) || process.env.HOME!
-        if (cwd === 'general') {
-          cwd = path.join(process.env.HOME!, 'General', uuid().slice(0, 8))
-          mkdirSync(cwd, { recursive: true })
-        }
-        if (!existsSync(cwd) || !statSync(cwd).isDirectory()) {
-          send({ type: 'error', message: `Directory not found: ${cwd}` })
-          return
-        }
-        // Isolated copy: new branch + worktree folder for this session
-        let worktree: LiveSession['worktree']
-        if (msg.worktree === true) {
-          try { worktree = createWorktree(cwd, (msg.name as string) || path.basename(cwd)); cwd = worktree.path }
-          catch (e) { send({ type: 'error', message: /not a git repository/i.test(String((e as { stderr?: Buffer }).stderr ?? e)) ? 'That folder is not a git repository, so it can\'t get its own worktree.' : `Could not create a worktree: ${(e as Error).message}` }); return }
-        }
-        const orgId = (msg.orgId as string) || DEFAULT_ORG_ID
-        const org = orgRegistry.get(orgId)
-        const id = uuid()
-        const gitRoot = getGitRoot(cwd)
-        // Name shown for this session in the Claude mobile app / claude.ai
-        // Remote Control list — the dialog's name if given, else the folder.
-        const rcName = (msg.name as string) || path.basename(cwd)
-        // Backend + model chosen in the dialog; model falls back to the org
-        // default (or the app default inside spawnSession if that's null too).
-        const backend = (msg.backend as string) || DEFAULT_BACKEND
-        const model = (msg.model as string) || org?.model || null
-        const rc = !!msg.rc
-        liveSessionStore.add({ id, cwd, gitRoot, claudeSessionId: null, status: 'thinking', createdAt: Date.now(), prUrl: null, orgId, backend, model, rc, worktree })
-        spawnSession(id, cwd, undefined, org?.configDir ?? null, model, rcName, backend, rc)
-        if (typeof msg.taskId === 'string') {
-          // Board: link the session; a repo task with "ship" gets a Ship it pipeline right away.
-          // Opening the PR waits for you ("Your review" column); fixes run on their own; merge asks.
-          const task = updateTask(msg.taskId, { liveId: id })
-          if (task?.ship && gitRoot && backend === 'claude') {
-            pipelineEngine.create(id, { slackChannel: task.slackChannel ?? null, maxRounds: 3, auto: { openPr: false, review: true, ci: true, ready: true, merge: false, postMerge: false } })
-          }
-        }
+        const r = startSession({ cwd: msg.cwd as string, worktree: msg.worktree === true, name: msg.name as string, orgId: msg.orgId as string, backend: msg.backend as string, model: msg.model as string, rc: !!msg.rc, prompt: msg.prompt as string, taskId: msg.taskId as string })
+        if ('error' in r) { send({ type: 'error', message: r.error }); return }
         // claudeSessionId is known at spawn (--session-id): the Chat view needs it from the start
-        send({ type: 'created', id, cwd, gitRoot, orgId, claudeSessionId: liveSessionStore.get(id)?.claudeSessionId ?? null })
-        attachToSession(id)
-        // First prompt (e.g. "cr <url>", "/mcp"): sent only once Claude is at its input prompt
-        if (typeof msg.prompt === 'string' && msg.prompt.trim()) sendWhenReady(id, msg.prompt.slice(0, 20000))
+        send({ type: 'created', id: r.id, cwd: r.cwd, gitRoot: r.gitRoot, orgId: r.orgId, claudeSessionId: liveSessionStore.get(r.id)?.claudeSessionId ?? null })
+        attachToSession(r.id)
 
       } else if (msg.type === 'resume') {
         const noCli = missingCli(msg.backend)

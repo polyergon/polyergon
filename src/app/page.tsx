@@ -581,7 +581,6 @@ export default function Home() {
             folders={boardFolders}
             liveSessions={liveSessions}
             pipelines={pipelines}
-            onStart={t => { pendingNameRef.current = t.title.slice(0, 60); createSession(t.cwd, t.orgId, t.title.slice(0, 60), undefined, undefined, t.details ? `${t.title}\n\n${t.details}` : t.title, t.worktree, t.id) }}
             onOpenSession={handleAttachLive}
             onReview={id => setView({ mode: 'diff', liveId: id })}
             onAutomate={id => setView({ mode: 'pipeline', liveId: id })}
