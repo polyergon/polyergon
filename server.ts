@@ -23,6 +23,7 @@ import { startUsagePing } from './src/lib/installPing'
 import { sessionWatch } from './src/lib/sessionWatch'
 import { createWorktree, removeWorktree } from './src/lib/worktrees'
 import { updateTask, listTasks } from './src/lib/taskStore'
+import { activityOf } from './src/lib/factoryView'
 import { factoryEngine, readFactory } from './src/lib/factory'
 import { DATA_DIR } from './src/lib/dataDir'
 import { runClaude } from './src/lib/meetingAssistant'
@@ -223,6 +224,29 @@ app.prepare().then(async () => {
   factoryEngine.readChannel = (ch, since, orgId) => newChannelRequests(ch, since, orgId)
   factoryEngine.ack = (link, text, orgId) => replyInThread(link, text, orgId)
   factoryEngine.start()
+  // Factory rows show what each running agent is doing now; pushed every 2s when it changes
+  let lastActivity = '{}'
+  const heldActivity = new Map<string, { a: string; at: number }>()
+  setInterval(() => {
+    const activity: Record<string, string> = {}
+    for (const t of listTasks()) if (t.liveId && !t.done && isRunning(t.liveId) && liveSessionStore.get(t.liveId)?.status !== 'waiting') {
+      const a = activityOf(screenText(t.liveId, 40))
+      const h = heldActivity.get(t.liveId)
+      // A bare spinner word ("Perusing…") doesn't replace a real step seen in the last 10s
+      if (a && /^[A-Z][a-z]+…$/.test(a) && h && !/^[A-Z][a-z]+…$/.test(h.a) && Date.now() - h.at < 10_000) activity[t.liveId] = h.a
+      else if (a) { activity[t.liveId] = a; heldActivity.set(t.liveId, { a, at: Date.now() }) }
+    }
+    // Keep the last line 6s through brief gaps (between tool calls), so rows don't blink
+    for (const [id, h] of heldActivity) {
+      if (activity[id]) continue
+      if (Date.now() - h.at < 6000 && isRunning(id)) activity[id] = h.a
+      else heldActivity.delete(id)
+    }
+    const json = JSON.stringify(activity)
+    if (json === lastActivity) return
+    lastActivity = json
+    wss.clients.forEach(c => { if (c.readyState === WebSocket.OPEN) c.send(JSON.stringify({ type: 'factory-activity', activity })) })
+  }, 2000)
   slackWatchers.wake = (id) => {
     const s = liveSessionStore.get(id)
     if (!s?.claudeSessionId || missingCli(s.backend)) return false
@@ -340,6 +364,7 @@ app.prepare().then(async () => {
       try { msg = JSON.parse(raw.toString()) } catch { return }
 
       if (msg.type === 'list') {
+        send({ type: 'factory-activity', activity: JSON.parse(lastActivity) })
         send({ type: 'sessions', sessions: liveSessionStore.list().map(sessionView) })
 
       } else if (msg.type === 'create') {
@@ -629,6 +654,13 @@ app.prepare().then(async () => {
             question, kind: s.status === 'waiting' ? decisionKind(question) : null }
         })
         send({ type: 'peek', items })
+
+      } else if (msg.type === 'factory-reply') {
+        // Factory: a message to a running agent from its row (steers it; Claude queues it if busy)
+        const target = liveSessionStore.get(msg.sessionId as string)
+        const text = String(msg.text ?? '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, ' ').trim().slice(0, 4000)
+        if (target && text && isRunning(target.id)) { submitLine(target.id, text); send({ type: 'factory-replied', sessionId: target.id }) }
+        else send({ type: 'error', message: 'That agent is not running. Open the session to resume it.' })
 
       } else if (msg.type === 'answer-menu') {
         // Decisions inbox: pick option N of the menu on that session's screen

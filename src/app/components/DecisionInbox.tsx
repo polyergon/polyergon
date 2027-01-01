@@ -1,5 +1,5 @@
 'use client'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { Decision } from '@/lib/factoryDecisions'
 
 // Inbox after Linear: two-line rows on the left, one decision at a time on the
@@ -38,21 +38,40 @@ export function DecisionInbox({ decisions, steps, auto, check, onAnswer, onOpenS
   const c = cards[at]
   const thinking = decisions.filter(d => d.status === 'thinking').length
 
-  const next = () => { if (demo && c) setGone(s => new Set(s).add(keyOf(c))); setText('') }
-  async function answer(body: { answer?: string; skip?: boolean }) {
-    if (c?.type !== 'question') return
-    if (!demo) await onAnswer(c.d.id, body)
-    next()
+  // Answers apply at once on screen and are sent after 5s, so Z can take the last one back
+  const pending = useRef<{ key: string; run: () => void; timer: ReturnType<typeof setTimeout> } | null>(null)
+  const [undo, setUndo] = useState<string | null>(null)
+  const flush = () => { const p = pending.current; if (!p) return; clearTimeout(p.timer); pending.current = null; setUndo(null); if (!demo) p.run() }
+  function commit(card: Card, label: string, run: () => void) {
+    flush()
+    const key = keyOf(card)
+    setGone(s => new Set(s).add(key)); setText('')
+    pending.current = { key, run, timer: setTimeout(flush, 5000) }
+    setUndo(label)
   }
-  async function audit(v: 'ok' | 'wrong') {
+  function undoLast() {
+    const p = pending.current
+    if (!p) return
+    clearTimeout(p.timer); pending.current = null; setUndo(null)
+    setGone(s => { const n = new Set(s); n.delete(p.key); return n })
+  }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { window.addEventListener('pagehide', flush); return () => { window.removeEventListener('pagehide', flush); flush() } }, [])
+
+  function answer(body: { answer?: string; skip?: boolean }) {
+    if (c?.type !== 'question') return
+    const d = c.d
+    commit(c, body.skip ? `Skipped: ${d.title}` : `Answered "${d.options.find(o => o.n === body.answer)?.label ?? body.answer}"`, () => onAnswer(d.id, body))
+  }
+  function audit(v: 'ok' | 'wrong') {
     if (c?.type !== 'check') return
-    if (!demo) await onAnswer(c.d.id, { audit: v })
-    next()
+    const d = c.d
+    commit(c, v === 'ok' ? 'Marked as right' : 'Marked as wrong', () => onAnswer(d.id, { audit: v }))
   }
   function accept() {
     if (!c) return
     if (c.type === 'check') { audit('ok'); return }
-    if (c.type === 'step') { c.s.act(); next(); return }
+    if (c.type === 'step') { commit(c, `${c.s.label}: ${c.s.title}`, c.s.act); return }
     const a = text.trim() || c.d.advice?.answer
     if (a) answer({ answer: a })
   }
@@ -69,6 +88,7 @@ export function DecisionInbox({ decisions, steps, auto, check, onAnswer, onOpenS
       else if (e.key === 'w' && c?.type === 'check') audit('wrong')
       else if (e.key === 's') { if (c?.type === 'question') answer({ skip: true }); else setI(at + 1) }
       else if (e.key === 'o') open()
+      else if (e.key === 'z') undoLast()
       else if (/^[1-9]$/.test(e.key) && c?.type === 'question' && c.d.options.some(o => o.n === e.key)) answer({ answer: e.key })
     }
     window.addEventListener('keydown', on)
@@ -114,7 +134,13 @@ export function DecisionInbox({ decisions, steps, auto, check, onAnswer, onOpenS
         </div>
       </div>
 
-      <div className="flex-1 min-w-0 overflow-y-auto">
+      <div className="relative flex-1 min-w-0 overflow-y-auto">
+        {undo && (
+          <div role="status" className="absolute bottom-5 left-8 z-10 flex items-center gap-3 h-10 pl-4 pr-2 rounded-lg bg-[#1C1E22] border border-[#34363C] shadow-2xl text-[13px] factory-rise-plain">
+            <span className="max-w-[420px] truncate">{undo}</span>
+            <button onClick={undoLast} className="h-7 px-2.5 rounded-md text-[#8F98E8] hover:bg-[#25272C]">Undo<span className={kbd}>Z</span></button>
+          </div>
+        )}
         {!c ? (
           <div className="h-full grid place-items-center text-center">
             <div>
@@ -189,7 +215,7 @@ export function DecisionInbox({ decisions, steps, auto, check, onAnswer, onOpenS
               <button onClick={() => c.type === 'question' ? answer({ skip: true }) : setI(at + 1)} className="h-8 px-3 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[13px]">Skip<span className={kbd}>S</span></button>
               <button onClick={open} className="h-8 px-3 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[13px]">Open session<span className={kbd}>O</span></button>
               </>)}
-              <span className="ml-auto text-[11px] text-[#63666E]">J/K to move, 1-9 to pick, Esc to leave</span>
+              <span className="ml-auto text-[11px] text-[#63666E]">J/K to move, 1-9 to pick, Z to undo, Esc to leave</span>
             </div>
           </div>
         )}

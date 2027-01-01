@@ -153,7 +153,7 @@ function FactoryScene() {
   return (
     <div className="fixed inset-0">
       <FactoryPage initialPanel={new URLSearchParams(location.search).get('panel') as 'pipeline' | 'sources' | null} orgId="all" folders={[REPO, API]} liveSessions={sessions} pipelines={pipelines} demoTasks={tasks}
-        initialInbox={new URLSearchParams(location.search).get('inbox') === '1'} initialSel={new URLSearchParams(location.search).get('sel')} demoDecisions={DEMO_DECISIONS}
+        initialInbox={new URLSearchParams(location.search).get('inbox') === '1'} demoActivity={{ a3: 'Editing csvExport.ts', b2: 'Running npm test -- webhooks', b1: 'Reading session.ts' }} initialSel={new URLSearchParams(location.search).get('sel')} demoDecisions={DEMO_DECISIONS}
         onOpenSession={noop} onReview={noop} onAutomate={noop} onAct={noop} />
     </div>
   )

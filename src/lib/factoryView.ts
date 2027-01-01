@@ -139,3 +139,23 @@ export function currentOf(stages: Stage[]): Stage {
 }
 
 export const isDone = (w: WorkItem) => w.stages.every(s => s.state === 'done' || s.state === 'skipped')
+
+// What the agent is doing right now, from its terminal screen: the last tool call
+// ("Editing auth.ts", "Running npm test"), else its last line of text, else the spinner verb.
+const VERB: Record<string, string> = { Update: 'Editing', Edit: 'Editing', MultiEdit: 'Editing', Write: 'Writing', Read: 'Reading', Bash: 'Running', Grep: 'Searching', Glob: 'Searching', Search: 'Searching', WebFetch: 'Reading', WebSearch: 'Searching the web for', Task: 'Subagent:', Agent: 'Subagent:' }
+export function activityOf(screen: string): string {
+  const lines = screen.split('\n').map(l => l.trimEnd())
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const tool = lines[i].match(/^\s*[⏺●]\s+([A-Z][A-Za-z]+)\((.*?)\)?\s*$/)
+    if (tool) {
+      const [, name, arg] = tool
+      const a = /Edit|Update|Write|Read/.test(name) ? arg.split('/').at(-1)! : arg
+      return `${VERB[name] ?? name} ${a}`.slice(0, 80)
+    }
+    const text = lines[i].match(/^\s*[⏺●]\s+(.+)$/)
+    // Notices about finished background commands are not what it is doing now
+    if (text && !/^(Background command|Ran \d+ (shell|background))/i.test(text[1])) return text[1].slice(0, 80)
+  }
+  const spin = lines.reverse().find(l => /^\s*[✢✳✶✻✽·*]\s+[A-Z][a-z]+…/.test(l))
+  return spin ? spin.trim().replace(/^[✢✳✶✻✽·*]\s+/, '').replace(/\s*\(.*$/, '') : ''
+}

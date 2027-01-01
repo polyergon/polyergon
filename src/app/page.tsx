@@ -577,6 +577,7 @@ export default function Home() {
 
         {view.mode === 'factory' && (
           <FactoryPage
+            ws={ws}
             orgId={activeOrgId}
             folders={boardFolders}
             liveSessions={liveSessions}

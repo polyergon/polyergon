@@ -47,12 +47,14 @@ function Bar({ stages }: { stages: Stage[] }) {
   )
 }
 
-export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks, initialPanel, demoDecisions, initialInbox, initialSel, onOpenSession, onReview, onAutomate, onAct }: {
+export function FactoryPage({ orgId, folders, liveSessions, pipelines, ws, demoTasks, demoActivity, initialPanel, demoDecisions, initialInbox, initialSel, onOpenSession, onReview, onAutomate, onAct }: {
   orgId: string
   folders: string[]
   liveSessions: LiveSessionInfo[]
   pipelines: Pipeline[]
+  ws?: WebSocket | null // live activity, replies to agents
   demoTasks?: Task[] // /demo only
+  demoActivity?: Record<string, string> // /demo only
   initialPanel?: 'pipeline' | 'sources' | null // /demo only
   demoDecisions?: Decisions // /demo only
   initialInbox?: boolean // /demo only
@@ -80,11 +82,29 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
   const dec = demoDecisions ?? fetchedDec
   const composer = useRef<HTMLInputElement>(null)
   const loadDec = useCallback(() => { if (demoDecisions) return; fetch('/api/factory/decisions').then(r => r.json()).then(setDec).catch(() => {}) }, [demoDecisions])
-  useEffect(() => { loadDec(); const t = setInterval(loadDec, 4000); return () => clearInterval(t) }, [loadDec])
+  useEffect(() => { loadDec(); const t = setInterval(loadDec, 15000); return () => clearInterval(t) }, [loadDec])
   const loadCfg = useCallback(() => { fetch('/api/factory').then(r => r.json()).then(setCfg).catch(() => {}) }, [])
   useEffect(() => { loadCfg(); const t = setInterval(loadCfg, 15000); return () => clearInterval(t) }, [loadCfg])
   const load = useCallback(() => { if (demoTasks) return; fetch('/api/tasks').then(r => r.json()).then(setTasks).catch(() => {}) }, [demoTasks])
-  useEffect(() => { load(); const t = setInterval(load, 4000); return () => clearInterval(t) }, [load])
+  useEffect(() => { load(); const t = setInterval(load, 15000); return () => clearInterval(t) }, [load])
+  // Push: any session change (status, new session, alert) refreshes at once; the poll is only a fallback
+  useEffect(() => { const t = setTimeout(() => { load(); loadDec() }, 150); return () => clearTimeout(t) }, [liveSessions, load, loadDec])
+  const [liveActivity, setActivity] = useState<Record<string, string>>({})
+  const activity = demoActivity ?? liveActivity
+  const [toast, setToast] = useState<{ text: string; action?: [string, () => void] } | null>(null)
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 5000); return () => clearTimeout(t) }, [toast])
+  useEffect(() => {
+    if (!ws) return
+    const on = (e: MessageEvent) => {
+      try {
+        const m = JSON.parse(e.data)
+        if (m.type === 'factory-activity') setActivity(m.activity)
+        else if (m.type === 'factory-replied') setToast({ text: 'Sent. The agent reads it after its current step.' })
+      } catch { /* not JSON */ }
+    }
+    ws.addEventListener('message', on)
+    return () => ws.removeEventListener('message', on)
+  }, [ws])
 
   const inOrg = (id: string | null) => orgId === 'all' || (liveSessions.find(s => s.id === id)?.orgId ?? 'default') === orgId
   const items = useMemo(() => workItems(tasks.filter(t => orgId === 'all' || t.orgId === orgId), liveSessions, pipelines.filter(p => inOrg(p.liveId))),
@@ -111,6 +131,20 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
   })
   const toDecide = dec.open.filter(d => d.status === 'open').length + stepCards.length + (dec.check?.length ?? 0)
   const epics = Array.from(new Set(items.map(w => w.epic).filter(Boolean))) as string[]
+  // Something new needs you: one toast (bursts combine) and a count in the tab title
+  const seen = useRef<number | null>(null)
+  useEffect(() => {
+    if (seen.current !== null && toDecide > seen.current && view !== 'inbox')
+      setToast({ text: `${toDecide - seen.current} new ${toDecide - seen.current === 1 ? 'item needs' : 'items need'} you`, action: ['Open inbox', () => setView('inbox')] })
+    seen.current = toDecide
+  }, [toDecide, view])
+  // Re-applied every render: Next.js can reset the title after we set it
+  useEffect(() => {
+    const base = document.title.replace(/^\(\d+\) /, '')
+    const want = toDecide ? `(${toDecide}) ${base}` : base
+    if (document.title !== want) document.title = want
+  })
+  useEffect(() => () => { document.title = document.title.replace(/^\(\d+\) /, '') }, [])
   const groupOf = (w: WorkItem) => w.epic ?? w.project
 
   const base = view === 'shipped' ? done : view === 'queue' ? active.filter(queued) : active
@@ -120,19 +154,44 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
   // Epics first, then the group with the most that needs you
   const groups = Array.from(new Set(visible.map(groupOf))).sort((a, b) =>
     Number(!epics.includes(a)) - Number(!epics.includes(b)) || needsYou.filter(w => groupOf(w) === b).length - needsYou.filter(w => groupOf(w) === a).length)
+  // While the pointer is on the list, rows keep their order; new ones go to the end
+  const hovering = useRef(false)
+  const order = useRef<Map<string, number>>(new Map())
+  const [, rerender] = useState(0)
+  if (hovering.current) visible.sort((a, b) => (order.current.get(a.id) ?? 1e9) - (order.current.get(b.id) ?? 1e9))
+  else order.current = new Map(visible.map((w, i) => [w.id, i]))
+  // A row whose stage or state just changed flashes once
+  const prevState = useRef<Map<string, string>>(new Map())
+  const [flash, setFlash] = useState<Set<string>>(new Set())
+  useEffect(() => {
+    const changed = items.filter(w => { const k = `${w.current.id}:${w.current.state}`, p = prevState.current.get(w.id); return p !== undefined && p !== k }).map(w => w.id)
+    prevState.current = new Map(items.map(w => [w.id, `${w.current.id}:${w.current.state}`]))
+    if (!changed.length) return
+    setFlash(new Set(changed))
+    const t = setTimeout(() => setFlash(new Set()), 1200)
+    return () => clearTimeout(t)
+  }, [items])
+  const flat = groups.flatMap(g => folded.has(g) ? [] : visible.filter(w => groupOf(w) === g))
   const picked = items.find(w => w.id === sel) ?? null
+  const reply = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || view === 'inbox') return
+      const at = flat.findIndex(w => w.id === sel)
       if (e.key === 'c') { e.preventDefault(); composer.current?.focus() }
       else if (e.key === 'i') setView('inbox')
       else if (e.key === 'Escape') { setSel(null); setPanel(null) }
+      else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); const w = flat[Math.min(at + 1, flat.length - 1)]; if (w) setSel(w.id) }
+      else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); const w = flat[Math.max(at - 1, 0)]; if (w) setSel(w.id) }
+      else if (picked && e.key === 'Enter') { e.preventDefault(); action(picked)?.[1]() }
+      else if (picked?.liveId && e.key === 'o') onOpenSession(picked.liveId)
+      else if (picked?.liveId && e.key === 'r') { e.preventDefault(); reply.current?.focus() }
     }
     window.addEventListener('keydown', on)
     return () => window.removeEventListener('keydown', on)
-  }, [view])
+  })
 
   async function setPaused(paused: boolean) {
     if (!cfg) return
@@ -171,8 +230,8 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
     const on = sel === w.id
     const tag = w.lanes.length === 1 ? w.lanes[0].label : w.lanes.length > 1 ? `${w.lanes.length} PRs` : w.project
     return (
-      <div key={w.id} onClick={() => setSel(on ? null : w.id)}
-        className={`group grid grid-cols-[14px_minmax(0,1fr)_84px_minmax(0,300px)_96px] items-center gap-3 h-9 pl-5 pr-3 cursor-pointer border-b border-[#1A1C1F] ${on ? 'bg-[#1C1E22]' : 'hover:bg-[#151619]'}`}>
+      <div key={w.id} onClick={() => setSel(on ? null : w.id)} ref={on ? el => el?.scrollIntoView({ block: 'nearest' }) : undefined}
+        className={`group grid grid-cols-[14px_minmax(0,1fr)_84px_minmax(0,300px)_96px] items-center gap-3 h-9 pl-5 pr-3 cursor-pointer border-b border-[#1A1C1F] ${on ? 'bg-[#1C1E22] shadow-[inset_2px_0_0_#6E79D6]' : 'hover:bg-[#151619]'} ${flash.has(w.id) ? 'factory-flash' : ''}`}>
         <Glyph state={isDone(w) ? 'shipped' : w.current.state} queued={queued(w)} />
         <div className="min-w-0 flex items-baseline gap-2">
           <span className="truncate text-[13px] text-[#E6E7E9]">{w.title}</span>
@@ -181,7 +240,9 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
         <Bar stages={w.stages} />
         <div className="min-w-0 truncate text-[12px]">
           {isDone(w) ? <span className="text-[#9A9DA5]">Shipped</span>
-            : <><span className="text-[#9A9DA5]">{w.current.label}</span> <span className={TEXT[w.current.state]}>{w.current.detail}</span></>}
+            : w.liveId && activity[w.liveId] && w.current.state === 'active'
+              ? <><span className="text-[#9A9DA5]">{w.current.label}</span> <span className="text-[#C9CBD0] font-mono text-[11.5px]">{activity[w.liveId]}</span></>
+              : <><span className="text-[#9A9DA5]">{w.current.label}</span> <span className={TEXT[w.current.state]}>{w.current.detail}</span></>}
         </div>
         <div className="flex justify-end" onClick={e => e.stopPropagation()}>
           <span className={`text-[11px] tabular-nums text-[#63666E] ${act && !isDone(w) ? 'group-hover:hidden' : ''} ${on && act ? 'hidden' : ''}`}>{ago(w.updatedAt)}</span>
@@ -279,7 +340,7 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
             </header>
 
             <div className="flex-1 min-h-0 flex">
-              <div className="flex-1 min-w-0 overflow-y-auto">
+              <div className="flex-1 min-w-0 overflow-y-auto" onMouseEnter={() => { hovering.current = true }} onMouseLeave={() => { hovering.current = false; rerender(x => x + 1) }}>
                 {!visible.length && (
                   <div className="py-16 text-center text-[#9A9DA5]">
                     {view === 'active' && !active.length ? <>Nothing in progress. <button onClick={() => composer.current?.focus()} className="text-[#8F98E8] hover:underline">Describe what to build</button></>
@@ -317,12 +378,22 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
                   )
                 })}
               </div>
-              {picked && <Detail w={picked} act={action(picked)} primary={primary} ghost={ghost} onClose={() => setSel(null)} onOpenSession={onOpenSession} onAutomate={onAutomate} />}
+              {picked && <Detail w={picked} act={action(picked)} primary={primary} ghost={ghost} onClose={() => setSel(null)} onOpenSession={onOpenSession} onAutomate={onAutomate}
+                doing={picked.liveId ? activity[picked.liveId] : undefined} replyRef={reply}
+                onReply={ws && picked.liveId ? text => ws.send(JSON.stringify({ type: 'factory-reply', sessionId: picked.liveId, text })) : undefined}
+                onStop={ws && picked.liveId && liveSessions.find(x => x.id === picked.liveId)?.status !== 'idle' ? () => { ws.send(JSON.stringify({ type: 'stop', sessionId: picked.liveId })); setToast({ text: 'Agent stopped. Open the session to resume it.' }) } : undefined} />}
             </div>
           </>
         )}
       </main>
 
+      {toast && (
+        <div role="status" className="fixed bottom-5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-3 h-10 pl-4 pr-2 rounded-lg bg-[#1C1E22] border border-[#34363C] shadow-2xl text-[13px] factory-rise">
+          <span>{toast.text}</span>
+          {toast.action && <button onClick={() => { toast.action![1](); setToast(null) }} className="h-7 px-2.5 rounded-md text-[#8F98E8] hover:bg-[#25272C]">{toast.action[0]}</button>}
+          <button onClick={() => setToast(null)} aria-label="Dismiss" className="h-7 w-7 rounded-md text-[#63666E] hover:bg-[#25272C]">✕</button>
+        </div>
+      )}
       {panel && (
         <div className="fixed inset-0 z-40 bg-black/50" onClick={() => setPanel(null)}>
           <aside onClick={e => e.stopPropagation()} className="absolute right-0 inset-y-0 w-[520px] bg-[#151619] border-l border-[#25272C] shadow-2xl overflow-y-auto">
@@ -339,10 +410,12 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
 }
 
 // The full pipeline for one item: stepper, PR lanes, timeline
-function Detail({ w, act, primary, ghost, onClose, onOpenSession, onAutomate }: {
+function Detail({ w, act, primary, ghost, onClose, onOpenSession, onAutomate, doing, onReply, onStop, replyRef }: {
   w: WorkItem; act: [string, () => void] | null; primary: string; ghost: string
   onClose: () => void; onOpenSession: (id: string) => void; onAutomate: (id: string) => void
+  doing?: string; onReply?: (text: string) => void; onStop?: () => void; replyRef: React.RefObject<HTMLInputElement | null>
 }) {
+  const [msg, setMsg] = useState('')
   return (
     <aside className="w-[440px] shrink-0 border-l border-[#1C1E22] bg-[#121315] overflow-y-auto">
       <div className="px-5 pt-4 pb-4 border-b border-[#1C1E22]">
@@ -355,7 +428,17 @@ function Detail({ w, act, primary, ghost, onClose, onOpenSession, onAutomate }: 
           {act && !isDone(w) && <button onClick={act[1]} className={w.current.state === 'needs-you' ? primary : ghost}>{act[0]}</button>}
           {w.liveId && act?.[0] !== 'Open session' && <button onClick={() => onOpenSession(w.liveId!)} className={ghost}>Open session</button>}
           {w.liveId && <button onClick={() => onAutomate(w.liveId!)} className={ghost}>Pipeline settings</button>}
+          {onStop && <button onClick={onStop} className={`${ghost} ml-auto text-[#F0A29D]`}>Stop</button>}
         </div>
+        {doing && <div className="mt-3 flex items-center gap-2 text-[12px]"><Glyph state="active" /><span className="font-mono text-[#C9CBD0] truncate">{doing}</span></div>}
+        {onReply && (
+          <form className="mt-3 flex gap-2" onSubmit={e => { e.preventDefault(); if (msg.trim()) { onReply(msg.trim()); setMsg('') } }}>
+            <input ref={replyRef} value={msg} onChange={e => setMsg(e.target.value)} onKeyDown={e => { if (e.key === 'Escape') (e.target as HTMLInputElement).blur() }}
+              placeholder="Message the agent (R)" aria-label="Message the agent"
+              className="flex-1 h-8 px-2.5 rounded-md bg-[#0E0F11] border border-[#25272C] focus:border-[#6E79D6] outline-none text-[13px] placeholder-[#63666E]" />
+            <button disabled={!msg.trim()} className={`${primary} h-8 disabled:opacity-40`}>Send</button>
+          </form>
+        )}
       </div>
 
       <ol className="px-5 py-4 border-b border-[#1C1E22]">

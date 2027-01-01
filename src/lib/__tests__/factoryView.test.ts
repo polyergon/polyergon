@@ -74,3 +74,13 @@ test('queue: start-now first, then oldest; shown with its place in line', () => 
   const byId = Object.fromEntries(workItems(ts, [], []).map(w => [w.id, w.current.detail]))
   expect(byId).toEqual({ vip: 'Starting now', old: 'In queue · #2', new: 'In queue · #3' })
 })
+
+test('activity line: last tool call, else text, else spinner', () => {
+  const { activityOf } = require('../factoryView')
+  expect(activityOf('⏺ Read(src/a.ts)\n  ⎿  Read 20 lines\n⏺ Update(src/lib/auth.ts)\n  ⎿  Updated\n✻ Pondering… (12s · esc to interrupt)')).toBe('Editing auth.ts')
+  expect(activityOf('⏺ Bash(npm test -- auth)\n')).toBe('Running npm test -- auth')
+  expect(activityOf('⏺ I will add retries next.')).toBe('I will add retries next.')
+  expect(activityOf('some output\n✶ Thinking… (3s)')).toBe('Thinking…')
+  expect(activityOf('⏺ Bash(sleep 20)\n⏺ Background command "Sleep 20" completed (exit code 0)')).toBe('Running sleep 20')
+  expect(activityOf('')).toBe('')
+})

@@ -76,3 +76,13 @@ html[data-theme="light"] :is(.text-teal-200, .text-teal-300, .text-teal-400) { c
 html[data-theme="light"] :is(.text-orange-200, .text-orange-300, .text-orange-400) { color: #ea580c; }
 html[data-theme="light"] :is(.text-indigo-200, .text-indigo-300, .text-indigo-400) { color: #4f46e5; }
 html[data-theme="light"] :is(.text-cyan-200, .text-cyan-300, .text-cyan-400) { color: #0891b2; }
+
+/* Factory: a row whose state just changed flashes once; toasts rise in */
+@media (prefers-reduced-motion: no-preference) {
+  .factory-flash { animation: factory-flash 1.2s ease-out; }
+  .factory-rise { animation: factory-rise 160ms ease-out; }
+}
+@keyframes factory-flash { from { background-color: rgba(110, 121, 214, 0.22); } to { background-color: transparent; } }
+@keyframes factory-rise { from { opacity: 0; transform: translate(-50%, 6px); } to { opacity: 1; transform: translate(-50%, 0); } }
+@media (prefers-reduced-motion: no-preference) { .factory-rise-plain { animation: factory-rise-plain 160ms ease-out; } }
+@keyframes factory-rise-plain { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
