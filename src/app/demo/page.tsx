@@ -126,6 +126,29 @@ function FactoryScene() {
       slow(withPr(pr(218, 'Document the webhook signature header', 'in-review', 'passing', false, false), {}, { requested: ['mira-osei'] })),
     ]),
   ]
+  // ?n=70: a realistic load across repos and epics
+  const n = Number(new URLSearchParams(location.search).get('n') ?? 0)
+  if (n) {
+    const repos = [REPO, API, '/home/dev/tidewater/web', '/home/dev/tidewater/infra']
+    const epics = ['Payouts v2', 'SOC 2 controls', 'Search revamp', '', '', '']
+    const verbs = ['Add', 'Fix', 'Remove', 'Speed up', 'Paginate', 'Cache', 'Validate', 'Log', 'Retry', 'Document']
+    const things = ['invoice export', 'webhook retries', 'audit log API', 'refund flow', 'session cookies', 'rate limiter', 'search index', 'payout report', 'Terraform state', 'CSV import']
+    const kinds = ['queued', 'build', 'ask', 'pr', 'review', 'ci', 'merge', 'stuck'] as const
+    for (let i = 0; i < n; i++) {
+      const k = kinds[(i * 7) % kinds.length], id = `x${i}`, live = `l${i}`, cwd = repos[i % repos.length]
+      const title = `${verbs[i % verbs.length]} ${things[(i * 3) % things.length]}${i > 9 ? ` (${i})` : ''}`
+      const epic = epics[i % epics.length] || undefined
+      tasks.push(task(id, title, 30 + i * 11, k === 'queued' ? { queued: true, liveId: null, cwd, epic } : { liveId: live, cwd, epic }))
+      if (k === 'queued') continue
+      sessions.push({ ...session(live, k === 'build' || k === 'stuck' ? 'thinking' : k === 'ask' ? 'waiting' : 'idle', `b${i}`), cwd, gitRoot: cwd })
+      const num = 500 + i
+      if (k === 'pr') pipelines.push({ ...shipIt(`y${i}`, live, [], 'waiting-for-session'), suggestion: { kind: 'open-pr', text: '', at: m(3) } })
+      if (k === 'review') pipelines.push(shipIt(`y${i}`, live, [withPr(pr(num, title, 'in-review', 'passing', false, true), {}, { requested: ['mira-osei'] })]))
+      if (k === 'ci') pipelines.push(shipIt(`y${i}`, live, [withPr(pr(num, title, 'working', 'failing', false, true))]))
+      if (k === 'merge') pipelines.push(shipIt(`y${i}`, live, [withPr(pr(num, title, 'ready', 'passing', true, true))]))
+      if (k === 'stuck') pipelines.push({ ...shipIt(`y${i}`, live, [], 'waiting-for-session'), updatedAt: m(60 * 20) })
+    }
+  }
   return (
     <div className="fixed inset-0">
       <FactoryPage initialPanel={new URLSearchParams(location.search).get('panel') as 'pipeline' | 'sources' | null} orgId="all" folders={[REPO, API]} liveSessions={sessions} pipelines={pipelines} demoTasks={tasks}

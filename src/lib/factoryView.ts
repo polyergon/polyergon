@@ -120,8 +120,16 @@ export function workItems(tasks: Task[], sessions: (SessionLite & { cwd?: string
     const stages = stagesOf(t, s, p)
     return { id: t.id, title: t.title, project: projectOf(t.cwd), epic: t.epic?.trim() || null, lanes: lanesOf(p), createdAt: t.createdAt, task: t, liveId: t.liveId, pipeline: p, stages, current: currentOf(stages), updatedAt: Math.max(t.doneAt ?? 0, p?.updatedAt ?? 0, t.createdAt) }
   })
+  queueOf(tasks).forEach((t, i) => {
+    const w = items.find(x => x.id === t.id)!
+    w.stages = w.stages.map(x => x.id === 'build' ? { ...x, state: 'todo', detail: t.now ? 'Starting now' : `In queue · #${i + 1}` } : x)
+    w.current = currentOf(w.stages)
+  })
   return items.sort((a, b) => RANK[a.current.state] - RANK[b.current.state] || b.updatedAt - a.updatedAt)
 }
+
+// Waiting to start: 'Start now' first, then oldest first
+export const queueOf = (tasks: Task[]) => tasks.filter(x => x.queued && !x.liveId && !x.done).sort((a, b) => Number(!!b.now) - Number(!!a.now) || a.createdAt - b.createdAt)
 
 export function currentOf(stages: Stage[]): Stage {
   return stages.find(s => s.state === 'needs-you' || s.state === 'failed')

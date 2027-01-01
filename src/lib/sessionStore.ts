@@ -1,5 +1,6 @@
 import fs from 'fs'
 import path from 'path'
+import { DATA_DIR } from './dataDir'
 import { createInterface } from 'readline'
 import { getGitRoot } from './gitUtils'
 import { orgRegistry } from './orgRegistry'
@@ -192,7 +193,11 @@ async function titleFromTail(filePath: string, size = 262144): Promise<string | 
 // transcripts each time (thousands, 320 KB each) blocked the server for seconds,
 // so a file is re-read only when its mtime or size changed, and concurrent
 // callers share one scan.
-const summaryCache = new Map<string, { key: string; summary: SessionSummary }>()
+// Persisted, so a restart doesn't re-read ~24k transcripts (a cold scan took ~5 minutes)
+const CACHE_FILE = path.join(DATA_DIR, 'history-cache.json')
+const summaryCache: Map<string, { key: string; summary: SessionSummary }> = (() => {
+  try { return new Map(JSON.parse(fs.readFileSync(CACHE_FILE, 'utf-8'))) } catch { return new Map() }
+})()
 let inFlight: Promise<SessionSummary[]> | null = null
 
 export function listAllSessions(): Promise<SessionSummary[]> {
@@ -229,7 +234,9 @@ async function scanAllSessions(): Promise<SessionSummary[]> {
   const READ_SIZE = 65536
   const summaries: SessionSummary[] = []
   const seen = new Set<string>()
-  await Promise.all(files.map(async ({ filePath, projectDir, sessionId, mtime, size, orgId }) => {
+  // At most 32 files open at once: all ~24k at once held ~320 KB of buffers each (7+ GB) on a cold cache
+  let next = 0
+  const one = async ({ filePath, projectDir, sessionId, mtime, size, orgId }: typeof files[number]) => {
     seen.add(filePath)
     const key = `${mtime.getTime()}:${size}:${orgId}`
     const hit = summaryCache.get(filePath)
@@ -249,8 +256,10 @@ async function scanAllSessions(): Promise<SessionSummary[]> {
       summaryCache.set(filePath, { key, summary })
       summaries.push(summary)
     } catch { /* skip unreadable */ }
-  }))
+  }
+  await Promise.all(Array.from({ length: Math.min(32, files.length) }, async () => { while (next < files.length) await one(files[next++]) }))
   for (const k of summaryCache.keys()) if (!seen.has(k)) summaryCache.delete(k)
+  fs.promises.writeFile(CACHE_FILE, JSON.stringify([...summaryCache])).catch(() => {})
 
   return summaries.sort((a, b) => {
     const ta = a.lastTimestamp ?? ''

@@ -20,6 +20,7 @@ export async function PUT(req: NextRequest) {
     maxRounds: Math.min(10, Math.max(1, Math.round(Number(d.maxRounds)) || 3)),
     slackChannel: d.slackChannel?.name ? { id: String(d.slackChannel.id ?? '').replace(/[^A-Z0-9]/gi, ''), name: String(d.slackChannel.name).replace(/^#/, '').slice(0, 80) } : null,
     postMergeChecks: String(d.postMergeChecks ?? '').slice(0, 2000),
+    maxParallel: Math.min(50, Math.max(1, Math.round(Number(d.maxParallel)) || 10)),
   }
   writeFactory(c)
   return NextResponse.json(c)

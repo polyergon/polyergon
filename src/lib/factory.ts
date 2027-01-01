@@ -5,6 +5,7 @@ import { DATA_DIR } from './dataDir'
 import { listTasks, addTask, updateTask, type Task } from './taskStore'
 import { DEFAULT_AUTO, type AutoSteps } from './pipelineView'
 import type { SlackChannel } from './slackBridge'
+import { queueOf } from './factoryView'
 
 // The Factory: work comes in (typed, a Slack channel, later Linear), lands as a
 // queued task, and the server starts it right away with the default pipeline.
@@ -16,6 +17,7 @@ export interface FactoryDefaults {
   maxRounds: number // review rounds and CI fixes, each, per PR
   slackChannel: SlackChannel | null // where each PR is posted for review
   postMergeChecks: string
+  maxParallel: number // builds at once; the rest wait in the queue
 }
 
 export interface FactorySource {
@@ -35,7 +37,7 @@ export interface FactorySource {
 
 export interface FactoryConfig { defaults: FactoryDefaults; sources: FactorySource[] }
 
-export const DEFAULT_FACTORY: FactoryDefaults = { auto: { ...DEFAULT_AUTO }, maxRounds: 3, slackChannel: null, postMergeChecks: '' }
+export const DEFAULT_FACTORY: FactoryDefaults = { auto: { ...DEFAULT_AUTO }, maxRounds: 3, slackChannel: null, postMergeChecks: '', maxParallel: 10 }
 const FILE = join(DATA_DIR, 'factory.json')
 
 export function readFactory(file = FILE): FactoryConfig {
@@ -93,6 +95,8 @@ export function intake(src: FactorySource, reqs: SlackRequest[], file = FILE, ta
 class FactoryEngine {
   // Set by the server: starts a session for the task with the default pipeline; returns an error or null
   launch: (t: Task, defaults: FactoryDefaults) => string | null = () => 'Not ready'
+  // Set by the server: how many Factory builds run now (a session working, no PR yet)
+  busyCount: () => number = () => 0
   // Set by the server (Slack connector calls)
   readChannel: (channel: SlackChannel, sinceIso: string, orgId: string) => Promise<SlackRequest[]> = async () => []
   ack: (permalink: string, text: string, orgId: string) => Promise<void> = async () => {}
@@ -107,7 +111,10 @@ class FactoryEngine {
 
   tick() {
     const { defaults, sources } = readFactory()
-    for (const t of listTasks().filter(x => x.queued && !x.liveId && !x.done)) {
+    let free = defaults.maxParallel - this.busyCount()
+    for (const t of queueOf(listTasks())) {
+      if (!t.now && free <= 0) break
+      free--
       const err = this.launch(t, defaults)
       updateTask(t.id, err ? { queued: false, error: err } : { queued: false, error: undefined })
     }

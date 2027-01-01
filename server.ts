@@ -22,7 +22,7 @@ import { keepAwake } from './src/lib/keepAwake'
 import { startUsagePing } from './src/lib/installPing'
 import { sessionWatch } from './src/lib/sessionWatch'
 import { createWorktree, removeWorktree } from './src/lib/worktrees'
-import { updateTask } from './src/lib/taskStore'
+import { updateTask, listTasks } from './src/lib/taskStore'
 import { factoryEngine, readFactory } from './src/lib/factory'
 import { newChannelRequests, replyInThread } from './src/lib/slackBridge'
 import type { LiveSession } from './src/lib/liveSessionStore'
@@ -192,6 +192,12 @@ app.prepare().then(async () => {
     wss.clients.forEach(c => { if (c.readyState === WebSocket.OPEN) c.send(JSON.stringify({ type: 'sessions', sessions })) })
     return null
   }
+  // A Factory build holds a slot while its session runs and it has no PR yet
+  const factoryBuilding = () => {
+    const withPrs = new Set(pipelineEngine.list().filter(p => p.prs.length).map(p => p.liveId))
+    return listTasks().filter(t => t.liveId && !t.done && !withPrs.has(t.liveId) && isRunning(t.liveId)).length
+  }
+  factoryEngine.busyCount = factoryBuilding
   factoryEngine.readChannel = (ch, since, orgId) => newChannelRequests(ch, since, orgId)
   factoryEngine.ack = (link, text, orgId) => replyInThread(link, text, orgId)
   factoryEngine.start()
@@ -212,14 +218,16 @@ app.prepare().then(async () => {
   // ponytail: fixed 60 min, make it a setting if people ask
   setInterval(() => {
     const open = new Set(viewing.values())
+    // Factory sessions whose PRs wait on review or CI sleep after 10 min: the pipeline wakes them when there is work
+    const factoryWaiting = new Set(listTasks().map(t => t.liveId).filter(id => id && pipelineEngine.list().some(p => p.liveId === id && p.prs.length)))
     for (const s of liveSessionStore.list()) {
       if (s.status !== 'waiting' || !isRunning(s.id) || s.rc || open.has(s.id) || sessionWatch.limitResetAt.has(s.id)) continue
-      if (Date.now() - (lastOutputAt.get(s.id) ?? 0) < 60 * 60_000) continue
+      if (Date.now() - (lastOutputAt.get(s.id) ?? 0) < (factoryWaiting.has(s.id) ? 10 : 60) * 60_000) continue
       const t = s.claudeSessionId ? transcriptOf(s.claudeSessionId) : null
       if (t && listSubagents(subagentsDir(t, s.claudeSessionId!)).some(a => a.running)) continue // background subagents still working
       killSession(s.id)
     }
-  }, 5 * 60_000)
+  }, 2 * 60_000)
   slackWatchers.start()
   keepAwake.start()
   startUsagePing()

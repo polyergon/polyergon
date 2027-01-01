@@ -16,6 +16,7 @@ export interface Task {
   orgId: string
   epic?: string // groups tasks into one epic on the Factory page
   queued?: boolean // the server starts it (Factory), no click needed
+  now?: boolean // skip the queue: start even when every build slot is busy
   source?: { kind: 'typed' | 'slack' | 'linear'; link?: string; who?: string }
   error?: string // why the Factory could not start it
   liveId: string | null // session started for it
@@ -41,7 +42,7 @@ export function addTask(input: Pick<Task, 'title' | 'details' | 'cwd' | 'worktre
   return t
 }
 
-export function updateTask(id: string, patch: Partial<Pick<Task, 'title' | 'details' | 'cwd' | 'worktree' | 'liveId' | 'done' | 'ship' | 'slackChannel' | 'epic' | 'queued' | 'error'>>, file = FILE): Task | null {
+export function updateTask(id: string, patch: Partial<Pick<Task, 'title' | 'details' | 'cwd' | 'worktree' | 'liveId' | 'done' | 'ship' | 'slackChannel' | 'epic' | 'queued' | 'error' | 'now'>>, file = FILE): Task | null {
   const tasks = listTasks(file)
   const t = tasks.find(x => x.id === id)
   if (!t) return null

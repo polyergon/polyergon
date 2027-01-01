@@ -1,4 +1,4 @@
-import { stagesOf, workItems, currentOf } from '../factoryView'
+import { stagesOf, workItems, currentOf, queueOf } from '../factoryView'
 import type { Task } from '../taskStore'
 import type { Pipeline, PrTrack } from '../pipelines'
 
@@ -66,4 +66,11 @@ test('a done task without a PR is finished', () => {
 test('an open-PR proposal waits at the PR stage, not build', () => {
   const s = stagesOf(task(), { id: 's', status: 'idle' }, pipe([], { phase: 'waiting-for-session', suggestion: { kind: 'open-pr', text: '', at: 1 } }))
   expect(currentOf(s)).toMatchObject({ id: 'pr', state: 'needs-you' })
+})
+
+test('queue: start-now first, then oldest; shown with its place in line', () => {
+  const ts = [task({ id: 'new', liveId: null, queued: true, createdAt: 3 }), task({ id: 'old', liveId: null, queued: true, createdAt: 1 }), task({ id: 'vip', liveId: null, queued: true, now: true, createdAt: 9 })]
+  expect(queueOf(ts).map(t => t.id)).toEqual(['vip', 'old', 'new'])
+  const byId = Object.fromEntries(workItems(ts, [], []).map(w => [w.id, w.current.detail]))
+  expect(byId).toEqual({ vip: 'Starting now', old: 'In queue · #2', new: 'In queue · #3' })
 })

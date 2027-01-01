@@ -20,7 +20,7 @@ export async function PATCH(req: NextRequest) {
   if (!b?.id) return NextResponse.json({ error: 'Missing id' }, { status: 400 })
   const { id, title, details, cwd, worktree, done, liveId, ship } = b
   const epic = typeof b.epic === 'string' ? b.epic.trim().slice(0, 120) : undefined
-  const t = updateTask(id, Object.fromEntries(Object.entries({ title, details, cwd, worktree, done, liveId, ship, epic, ...(b.queued === true ? { queued: true, error: undefined } : {}) }).filter(([, v]) => v !== undefined)))
+  const t = updateTask(id, Object.fromEntries(Object.entries({ title, details, cwd, worktree, done, liveId, ship, epic, ...(b.queued === true ? { queued: true, error: undefined } : {}), ...(b.now === true ? { now: true } : {}) }).filter(([, v]) => v !== undefined)))
   return t ? NextResponse.json(t) : NextResponse.json({ error: 'Task not found' }, { status: 404 })
 }
 
