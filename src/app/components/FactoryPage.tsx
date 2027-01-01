@@ -1,5 +1,5 @@
 'use client'
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Task } from '@/lib/taskStore'
 import type { LiveSessionInfo } from '@/hooks/useTerminal'
 import type { Pipeline } from '@/lib/pipelines'
@@ -12,53 +12,40 @@ import { SlackChannelPicker } from './SlackChannelPicker'
 import { DecisionInbox, type StepCard } from './DecisionInbox'
 import type { Decision } from '@/lib/factoryDecisions'
 
-const NODE: Record<StageState, string> = {
-  done: 'bg-emerald-500 border-emerald-400 text-emerald-950',
-  active: 'bg-blue-500/20 border-blue-400 text-blue-200',
-  'needs-you': 'bg-amber-400 border-amber-300 text-amber-950',
-  failed: 'bg-red-500 border-red-400 text-white',
-  todo: 'bg-gray-900 border-gray-700 text-gray-600',
-  skipped: 'bg-transparent border-dashed border-gray-800 text-gray-700',
-}
-const GLYPH: Record<StageState, string> = { done: '✓', active: '', 'needs-you': '!', failed: '✕', todo: '', skipped: '–' }
-const TEXT: Record<StageState, string> = { done: 'text-emerald-300', active: 'text-blue-300', 'needs-you': 'text-amber-300', failed: 'text-red-300', todo: 'text-gray-500', skipped: 'text-gray-600' }
-const LINE = (a: StageState) => a === 'done' ? 'bg-emerald-500/70' : 'bg-gray-800'
+// Layout after Linear / GitHub Mission Control: a nav, dense one-line rows where
+// the words carry the state, and the full pipeline only in the detail panel.
+// Stage colours are semantic; the one accent (indigo) is for focus and primary actions.
+const TEXT: Record<StageState, string> = { done: 'text-[#4CB782]', active: 'text-[#5B9DF0]', 'needs-you': 'text-[#E2B340]', failed: 'text-[#E5534B]', todo: 'text-[#9A9DA5]', skipped: 'text-[#63666E]' }
+const SEG: Record<StageState, string> = { done: 'bg-[#4A4D55]', active: 'bg-[#5B9DF0]', 'needs-you': 'bg-[#E2B340]', failed: 'bg-[#E5534B]', todo: 'border border-[#34363C]', skipped: 'border border-dashed border-[#25272C]' }
 
-type Filter = 'all' | 'needs-you' | 'queued' | 'building' | 'waiting' | 'stuck'
+type View = 'inbox' | 'active' | 'queue' | 'shipped'
+type Filter = 'all' | 'needs-you' | 'failed' | 'queued' | 'building' | 'waiting' | 'stuck'
 const STUCK_MS = 12 * 3600_000
 
 const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d` }
 
-function Node({ s, small }: { s: Stage; small?: boolean }) {
-  const size = small ? 'w-5 h-5 text-[10px]' : 'w-7 h-7 text-xs'
+// One glyph per row state: dashed = queued, partial ring = running, ring+dot = needs you, ✕ = failed, ✓ = shipped
+function Glyph({ state, queued }: { state: StageState | 'shipped'; queued?: boolean }) {
+  const box = 'inline-block w-3.5 h-3.5 shrink-0 rounded-full'
+  if (state === 'shipped' || state === 'done') return <span className={`${box} bg-[#4CB782] grid place-items-center text-[9px] leading-none font-bold text-[#0E0F11]`}>✓</span>
+  if (state === 'failed') return <span className={`${box} bg-[#E5534B] grid place-items-center text-[9px] leading-none font-bold text-[#0E0F11]`}>✕</span>
+  if (state === 'needs-you') return <span className={`${box} border-[1.5px] border-[#E2B340] grid place-items-center`}><span className="w-1.5 h-1.5 rounded-full bg-[#E2B340]" /></span>
+  if (state === 'active' && !queued) return <span className={`${box} border-[1.5px] border-[#5B9DF0] border-r-transparent motion-safe:animate-[spin_2.4s_linear_infinite]`} />
+  return <span className={`${box} border-[1.5px] border-dashed border-[#63666E]`} />
+}
+
+// Seven 10×4 segments; a PR lane starts at the PR segment
+function Bar({ stages }: { stages: Stage[] }) {
+  const pad = STAGES.length - stages.length
   return (
-    <span className={`relative grid place-items-center rounded-full border-2 font-bold ${size} ${NODE[s.state]}`} title={`${s.label}: ${s.detail || s.state}`}>
-      {s.state === 'active' && <span className="absolute inset-0 rounded-full border-2 border-blue-400 animate-ping opacity-40" />}
-      {s.state === 'active' ? <span className="w-2 h-2 rounded-full bg-blue-300" /> : GLYPH[s.state]}
+    <span className="flex gap-[2px]" title={stages.map(s => `${s.label}: ${s.detail || s.state}`).join('\n')}>
+      {Array.from({ length: pad }, (_, i) => <span key={i} className="h-1 w-2.5" />)}
+      {stages.map(s => <span key={s.id} className={`h-1 w-2.5 rounded-[1px] ${SEG[s.state]}`} />)}
     </span>
   )
 }
 
-// Connected stage nodes on the 7 stage columns; a PR lane starts at the PR column
-function Track({ stages, current, small, bare }: { stages: Stage[]; current: Stage; small?: boolean; bare?: boolean }) {
-  const skip = STAGES.length - stages.length
-  return (
-    <div className="grid grid-cols-7 items-start">
-      {Array.from({ length: skip }, (_, i) => <span key={i} />)}
-      {stages.map((s, i) => (
-        <div key={s.id} className="relative flex flex-col items-center min-w-0">
-          {i > 0 && <span className={`absolute ${small ? 'top-2.5' : 'top-3.5'} right-1/2 w-full h-0.5 ${LINE(s.state === 'done' || (stages[i - 1].state === 'done' && s.state !== 'todo' && s.state !== 'skipped') ? 'done' : 'todo')}`} />}
-          <span className="relative z-10"><Node s={s} small={small} /></span>
-          {!bare && s.id === current.id && s.detail && s.state !== 'done'
-            ? <span className={`mt-1 px-1 text-[11px] leading-tight text-center ${TEXT[s.state]} line-clamp-2`}>{s.detail}</span>
-            : null}
-        </div>
-      ))}
-    </div>
-  )
-}
-
-export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks, initialPanel, demoDecisions, initialInbox, onOpenSession, onReview, onAutomate, onAct }: {
+export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks, initialPanel, demoDecisions, initialInbox, initialSel, onOpenSession, onReview, onAutomate, onAct }: {
   orgId: string
   folders: string[]
   liveSessions: LiveSessionInfo[]
@@ -67,6 +54,7 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
   initialPanel?: 'pipeline' | 'sources' | null // /demo only
   demoDecisions?: { open: Decision[]; auto: Decision[] } // /demo only
   initialInbox?: boolean // /demo only
+  initialSel?: string | null // /demo only
   onOpenSession: (liveId: string) => void
   onReview: (liveId: string) => void
   onAutomate: (liveId: string) => void
@@ -77,23 +65,22 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
   const [goal, setGoal] = useState('')
   const [cwd, setCwd] = useState(folders[0] ?? 'general')
   const [epic, setEpic] = useState('')
-  const [open, setOpen] = useState<string | null>(null)
-  const [showDone, setShowDone] = useState(false)
+  const [sel, setSel] = useState<string | null>(initialSel ?? null)
   const [error, setError] = useState<string | null>(null)
   const [q, setQ] = useState('')
+  const [view, setView] = useState<View>(initialInbox ? 'inbox' : 'active')
   const [show, setShow] = useState<Filter>('all')
-  const [stage, setStage] = useState<string | null>(null)
-  const [repo, setRepo] = useState('')
-  const [compactPick, setCompact] = useState<boolean | null>(null)
+  const [epicPick, setEpicPick] = useState<string | null>(null)
+  const [folded, setFolded] = useState<Set<string>>(new Set())
+  const [panel, setPanel] = useState<'pipeline' | 'sources' | null>(initialPanel ?? null)
   const [cfg, setCfg] = useState<FactoryConfig | null>(null)
   const [fetchedDec, setDec] = useState<{ open: Decision[]; auto: Decision[] }>({ open: [], auto: [] })
   const dec = demoDecisions ?? fetchedDec
-  const [inbox, setInbox] = useState(!!initialInbox)
+  const composer = useRef<HTMLInputElement>(null)
   const loadDec = useCallback(() => { if (demoDecisions) return; fetch('/api/factory/decisions').then(r => r.json()).then(setDec).catch(() => {}) }, [demoDecisions])
   useEffect(() => { loadDec(); const t = setInterval(loadDec, 4000); return () => clearInterval(t) }, [loadDec])
   const loadCfg = useCallback(() => { fetch('/api/factory').then(r => r.json()).then(setCfg).catch(() => {}) }, [])
   useEffect(() => { loadCfg(); const t = setInterval(loadCfg, 15000); return () => clearInterval(t) }, [loadCfg])
-
   const load = useCallback(() => { if (demoTasks) return; fetch('/api/tasks').then(r => r.json()).then(setTasks).catch(() => {}) }, [demoTasks])
   useEffect(() => { load(); const t = setInterval(load, 4000); return () => clearInterval(t) }, [load])
 
@@ -103,31 +90,47 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
     [tasks, liveSessions, pipelines, orgId])
   const active = items.filter(w => !isDone(w))
   const done = items.filter(isDone)
-  const needsYou = active.filter(w => w.current.state === 'needs-you' || w.current.state === 'failed')
   const week = Date.now() - 7 * 86400_000
-  const kind = (w: WorkItem): Filter => w.current.state === 'needs-you' || w.current.state === 'failed' ? 'needs-you'
-    : w.task?.queued && !w.liveId ? 'queued'
+  const queued = (w: WorkItem) => !!w.task?.queued && !w.liveId
+  const kind = (w: WorkItem): Filter => w.current.state === 'failed' ? 'failed'
+    : w.current.state === 'needs-you' ? 'needs-you'
+    : queued(w) ? 'queued'
     : w.current.state === 'active' && Date.now() - w.updatedAt > STUCK_MS ? 'stuck'
     : w.current.id === 'build' && w.current.state === 'active' ? 'building'
     : w.current.state === 'active' ? 'waiting' : 'all'
   const count = (f: Filter) => active.filter(w => kind(w) === f).length
+  const needsYou = active.filter(w => w.current.state === 'needs-you' || w.current.state === 'failed')
   const max = cfg?.defaults.maxParallel ?? 10
   const limitAt = Math.min(...liveSessions.filter(s => s.limitResetAt && active.some(w => w.liveId === s.id)).map(s => s.limitResetAt!), Infinity)
-  const compact = compactPick ?? active.length > 15
-  const visible = active.filter(w =>
-    (show === 'all' || kind(w) === show) && (!stage || w.current.id === stage) && (!repo || w.project === repo) &&
-    (!q || `${w.title} ${w.epic ?? ''} ${w.lanes.map(l => l.label).join(' ')}`.toLowerCase().includes(q.toLowerCase())))
-  const repos = Array.from(new Set(active.map(w => w.project))).sort()
   const asked = new Set(dec.open.map(d => d.liveId))
   const stepCards: StepCard[] = needsYou.filter(w => !(w.liveId && asked.has(w.liveId)) && !(w.current.id === 'build' && w.current.detail === 'Agent asks you something')).flatMap(w => {
     const a = action(w)
     return a ? [{ id: w.id, title: w.title, stage: w.current.label, detail: w.current.detail, since: w.updatedAt, label: a[0], act: a[1], open: w.liveId ? () => onOpenSession(w.liveId!) : undefined }] : []
   })
   const toDecide = dec.open.filter(d => d.status === 'open').length + stepCards.length
-  const atStage = (id: string) => active.filter(w => w.current.id === id).length
-  const groupOf = (w: WorkItem) => w.epic ?? w.project
-  const groups = Array.from(new Set(visible.map(groupOf))).sort((a, b) => Number(!active.some(w => w.epic === a)) - Number(!active.some(w => w.epic === b)))
   const epics = Array.from(new Set(items.map(w => w.epic).filter(Boolean))) as string[]
+  const groupOf = (w: WorkItem) => w.epic ?? w.project
+
+  const base = view === 'shipped' ? done : view === 'queue' ? active.filter(queued) : active
+  const visible = base.filter(w =>
+    (view !== 'active' || show === 'all' || kind(w) === show) && (!epicPick || w.epic === epicPick) &&
+    (!q || `${w.title} ${w.epic ?? ''} ${w.project} ${w.lanes.map(l => l.label).join(' ')}`.toLowerCase().includes(q.toLowerCase())))
+  // Epics first, then the group with the most that needs you
+  const groups = Array.from(new Set(visible.map(groupOf))).sort((a, b) =>
+    Number(!epics.includes(a)) - Number(!epics.includes(b)) || needsYou.filter(w => groupOf(w) === b).length - needsYou.filter(w => groupOf(w) === a).length)
+  const picked = items.find(w => w.id === sel) ?? null
+
+  useEffect(() => {
+    const on = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || view === 'inbox') return
+      if (e.key === 'c') { e.preventDefault(); composer.current?.focus() }
+      else if (e.key === 'i') setView('inbox')
+      else if (e.key === 'Escape') { setSel(null); setPanel(null) }
+    }
+    window.addEventListener('keydown', on)
+    return () => window.removeEventListener('keydown', on)
+  }, [view])
 
   async function start() {
     const title = goal.trim()
@@ -143,7 +146,7 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
     const lid = w.liveId
     const patch = (body: object) => fetch('/api/tasks', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: w.task!.id, ...body }) }).then(load)
     if (!lid && w.task?.queued) return w.task.now ? null : ['Start now', () => patch({ now: true })]
-    if (!lid) return w.task && !w.task.queued ? [w.task.error ? 'Retry' : 'Start', () => { fetch('/api/tasks', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: w.task!.id, queued: true }) }).then(load) }] : null
+    if (!lid) return w.task && !w.task.queued ? [w.task.error ? 'Retry' : 'Start', () => patch({ queued: true })] : null
     const c = w.current
     const pr = w.pipeline?.prs.find(t => t.suggestion) ?? null
     if (w.pipeline && (pr || w.pipeline.suggestion) && c.state === 'needs-you') return [c.id === 'merge' ? 'Merge' : c.id === 'pr' ? 'Open PR' : 'Send fix', () => onAct(w.pipeline!.id, lid, pr?.url ?? null)]
@@ -151,203 +154,244 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
     return ['Open session', () => onOpenSession(lid)]
   }
 
+  const btn = 'h-7 px-2.5 rounded-md text-[12px] whitespace-nowrap transition-colors active:scale-[0.98]'
+  const primary = `${btn} bg-[#6E79D6] text-white hover:bg-[#7C86E0] font-medium`
+  const ghost = `${btn} border border-[#25272C] text-[#C9CBD0] hover:bg-[#1C1E22]`
+
   const row = (w: WorkItem) => {
     const act = action(w)
-    const expanded = open === w.id
+    const on = sel === w.id
+    const tag = w.lanes.length === 1 ? w.lanes[0].label : w.lanes.length > 1 ? `${w.lanes.length} PRs` : w.project
     return (
-      <div key={w.id} className={`rounded-lg border transition-colors ${expanded ? 'border-gray-700 bg-gray-900/70' : 'border-transparent hover:bg-gray-900/40'}`}>
-        <div className={`grid grid-cols-[minmax(220px,280px)_1fr_110px] gap-4 items-center px-3 cursor-pointer ${compact && !expanded ? 'py-1' : 'py-2.5'}`} onClick={() => setOpen(expanded ? null : w.id)}>
-          <div className="min-w-0">
-            <div className="text-sm text-gray-100 truncate" title={`${w.title}\n${w.current.label}: ${w.current.detail}`}>{w.title}</div>
-            <div className={`text-[11px] text-gray-500 truncate ${compact && !expanded ? 'hidden' : ''}`}>
-              {w.stages[0].detail} · started {ago(w.createdAt)} ago{w.lanes.length === 1 ? ` · ${w.lanes[0].label}` : w.lanes.length > 1 ? ` · ${w.lanes.length} PRs` : ''}
-            </div>
-          </div>
-          <Track stages={w.stages} current={w.current} small={compact && !expanded} bare={compact && !expanded} />
-          <div className="flex justify-end" onClick={e => e.stopPropagation()}>
-            {act && <button onClick={act[1]} className={`text-xs px-2.5 py-1 rounded-md whitespace-nowrap ${w.current.state === 'needs-you' ? 'bg-amber-400 text-black hover:bg-amber-300 font-medium' : 'border border-gray-700 text-gray-300 hover:bg-gray-800'}`}>{act[0]}</button>}
-          </div>
+      <div key={w.id} onClick={() => setSel(on ? null : w.id)}
+        className={`group grid grid-cols-[14px_minmax(0,1fr)_84px_minmax(0,300px)_96px] items-center gap-3 h-9 pl-5 pr-3 cursor-pointer border-b border-[#1A1C1F] ${on ? 'bg-[#1C1E22]' : 'hover:bg-[#151619]'}`}>
+        <Glyph state={isDone(w) ? 'shipped' : w.current.state} queued={queued(w)} />
+        <div className="min-w-0 flex items-baseline gap-2">
+          <span className="truncate text-[13px] text-[#E6E7E9]">{w.title}</span>
+          <span className="shrink-0 font-mono text-[11px] text-[#63666E]">{tag}</span>
         </div>
-        {w.lanes.length > 1 && (!compact || expanded) && (
-          <div className="pb-2 space-y-1.5">
-            {w.lanes.map(l => (
-              <div key={l.url} className="grid grid-cols-[minmax(220px,280px)_1fr_110px] gap-4 items-start px-3">
-                <a href={l.url} target="_blank" rel="noreferrer" className="pl-4 border-l border-gray-700 text-[11px] truncate hover:underline" title={l.title}>
-                  <span className="text-blue-300">{l.label}</span> <span className="text-gray-500">{l.title}</span>
-                </a>
-                <Track stages={l.stages} current={l.current} small />
-                <span />
-              </div>
-            ))}
-          </div>
-        )}
-        {expanded && (
-          <div className="px-3 pb-3 grid grid-cols-[minmax(220px,280px)_1fr] gap-4 text-xs">
-            <div className="space-y-1.5">
-              {w.stages.map(s => (
-                <div key={s.id} className="flex items-center gap-2">
-                  <span className={`w-2 h-2 rounded-full ${NODE[s.state].split(' ')[0]}`} />
-                  <span className="text-gray-400 w-20">{s.label}</span>
-                  <span className={TEXT[s.state]}>{s.detail || (s.state === 'todo' ? 'Waiting' : s.state)}</span>
-                </div>
-              ))}
-              <div className="flex gap-2 pt-2">
-                {w.liveId && <button onClick={() => onOpenSession(w.liveId!)} className="px-2 py-1 rounded border border-gray-700 hover:bg-gray-800">Open session</button>}
-                {w.liveId && <button onClick={() => onAutomate(w.liveId!)} className="px-2 py-1 rounded border border-gray-700 hover:bg-gray-800">Pipeline settings</button>}
-              </div>
-            </div>
-            <div className="min-w-0">
-              <div className="text-gray-500 mb-1.5">Timeline</div>
-              {w.pipeline?.log.length
-                ? <ol className="space-y-1 border-l border-gray-800 pl-3">
-                    {w.pipeline.log.slice(-8).reverse().map((l, i) => (
-                      <li key={i} className="text-gray-300 truncate"><span className="text-gray-600 tabular-nums mr-2">{new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>{l.text}</li>
-                    ))}
-                  </ol>
-                : <div className="text-gray-600">Nothing yet. Steps show up here as the pipeline runs.</div>}
-              {!!w.pipeline?.prs.length && (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {w.pipeline.prs.map(p => <a key={p.url} href={p.url} target="_blank" rel="noreferrer" className="px-2 py-0.5 rounded bg-gray-800 text-blue-300 hover:underline">{shortPr(p.url)}</a>)}
-                </div>
-              )}
-            </div>
-          </div>
-        )}
+        <Bar stages={w.stages} />
+        <div className="min-w-0 truncate text-[12px]">
+          {isDone(w) ? <span className="text-[#9A9DA5]">Shipped</span>
+            : <><span className="text-[#9A9DA5]">{w.current.label}</span> <span className={TEXT[w.current.state]}>{w.current.detail}</span></>}
+        </div>
+        <div className="flex justify-end" onClick={e => e.stopPropagation()}>
+          <span className={`text-[11px] tabular-nums text-[#63666E] ${act && !isDone(w) ? 'group-hover:hidden' : ''} ${on && act ? 'hidden' : ''}`}>{ago(w.updatedAt)}</span>
+          {act && !isDone(w) && <button onClick={act[1]} className={`${w.current.state === 'needs-you' ? primary : ghost} h-6 ${on ? 'inline-flex items-center' : 'hidden group-hover:inline-flex items-center'}`}>{act[0]}</button>}
+        </div>
       </div>
     )
   }
 
+  const filters: [Filter, string, string][] = [
+    ['needs-you', 'need you', 'text-[#E2B340]'], ['failed', 'failing', 'text-[#E5534B]'], ['building', `building (limit ${max})`, 'text-[#5B9DF0]'],
+    ['queued', 'queued', 'text-[#E6E7E9]'], ['waiting', 'waiting on review or CI', 'text-[#E6E7E9]'], ['stuck', 'stuck 12h+', 'text-[#E5534B]'],
+  ]
+  const nav = (v: View, label: string, n: number, hot?: boolean) => (
+    <button onClick={() => { setView(v); setSel(null); setShow('all') }}
+      className={`w-full flex items-center h-7 px-2 rounded-md text-[13px] ${view === v ? 'bg-[#1C1E22] text-[#E6E7E9]' : 'text-[#9A9DA5] hover:bg-[#151619] hover:text-[#E6E7E9]'}`}>
+      {label}<span className={`ml-auto text-[11px] tabular-nums ${hot && n ? 'px-1.5 rounded bg-[#E2B340] text-[#0E0F11] font-medium' : 'text-[#63666E]'}`}>{n}</span>
+    </button>
+  )
+
   return (
-    <div className="absolute inset-0 flex flex-col bg-gray-950 text-gray-100 overflow-y-auto">
-      {inbox && <DecisionInbox decisions={dec.open} steps={stepCards} auto={dec.auto} demo={!!demoDecisions} onClose={() => setInbox(false)} onOpenSession={id => { setInbox(false); onOpenSession(id) }}
-        onAnswer={async (id, body) => { await fetch('/api/factory/decisions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ...body }) }); loadDec() }} />}
-      <header className="px-6 pt-5 pb-4 border-b border-gray-800/70">
-        <div className="flex items-center gap-3">
-          <h1 className="text-lg font-semibold">Factory</h1>
-          <button onClick={() => setInbox(true)} className={`ml-auto order-last text-sm px-3 py-1.5 rounded-lg font-medium ${toDecide ? 'bg-amber-400 text-black hover:bg-amber-300' : 'border border-gray-700 text-gray-400'}`}>
-            Decide · {toDecide}{dec.auto.length ? <span className="ml-2 text-xs opacity-70">{dec.auto.length} auto-answered</span> : null}
-          </button>
-          <span className="text-xs text-gray-500">Say what to build. Watch it go from idea to merged PR.</span>
-        </div>
-        <div className="mt-3 flex gap-2">
-          <input value={goal} onChange={e => setGoal(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') start() }}
-            placeholder="What should the factory build? e.g. Add retries to webhook delivery"
-            className="flex-1 bg-gray-900 border border-gray-700 focus:border-blue-500 rounded-lg px-3 py-2 text-sm outline-none placeholder-gray-600" />
-          <input value={epic} onChange={e => setEpic(e.target.value)} list="factory-epics" placeholder="Epic (optional)" title="Tasks with the same epic are grouped together"
-            className="w-44 bg-gray-900 border border-gray-700 focus:border-violet-500 rounded-lg px-3 text-sm outline-none placeholder-gray-600" />
-          <datalist id="factory-epics">{epics.map(e => <option key={e} value={e} />)}</datalist>
-          <select value={cwd} onChange={e => setCwd(e.target.value)} className="bg-gray-900 border border-gray-700 rounded-lg px-2 text-sm max-w-[200px]" title="Repository">
-            {folders.map(f => <option key={f} value={f}>{f.split('/').at(-1)}</option>)}
-            <option value="general">No repo (just chat)</option>
-          </select>
-          <button onClick={start} disabled={!goal.trim()} className="px-4 rounded-lg bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-sm font-medium">Start</button>
-        </div>
-        {error && <div className="mt-2 text-xs text-red-400">{error}</div>}
-        <FactorySettings cfg={cfg} reload={loadCfg} folders={folders} orgId={orgId} initialPanel={initialPanel} />
-        <div className="mt-4 flex flex-wrap items-stretch gap-2">
-          <div className="rounded-lg border border-gray-800 bg-gray-900/50 px-3 py-2 min-w-[190px]">
-            <div className="flex items-baseline gap-1"><span className="text-2xl font-semibold tabular-nums text-blue-300">{count('building')}</span><span className="text-sm text-gray-500">/ {max}</span></div>
-            <div className="mt-1 flex gap-0.5">{Array.from({ length: max }, (_, i) => <span key={i} className={`h-1.5 flex-1 rounded-sm ${i < count('building') ? 'bg-blue-400' : 'bg-gray-800'}`} />)}</div>
-            <div className="text-xs text-gray-500 mt-1">Building now</div>
-          </div>
-          {([['needs-you', 'Needs you', 'text-amber-300'], ['queued', 'In queue', 'text-gray-200'], ['waiting', 'Waiting on review / CI', 'text-violet-300'], ['stuck', 'Stuck (no progress 12h)', 'text-red-300']] as [Filter, string, string][]).map(([f, label, tone]) => (
-            <button key={f} onClick={() => setShow(show === f ? 'all' : f)} className={`text-left rounded-lg border px-3 py-2 min-w-[130px] transition-colors ${show === f ? 'border-blue-500 bg-blue-950/30' : 'border-gray-800 bg-gray-900/50 hover:bg-gray-900'}`}>
-              <div className={`text-2xl font-semibold tabular-nums ${count(f) ? tone : 'text-gray-600'}`}>{count(f)}</div>
-              <div className="text-xs text-gray-500">{label}</div>
-            </button>
-          ))}
-          <div className="rounded-lg border border-gray-800 bg-gray-900/50 px-3 py-2 min-w-[130px]">
-            <div className={`text-2xl font-semibold tabular-nums ${done.filter(w => w.updatedAt > week).length ? 'text-emerald-300' : 'text-gray-600'}`}>{done.filter(w => w.updatedAt > week).length}</div>
-            <div className="text-xs text-gray-500">Shipped this week</div>
-          </div>
-          {limitAt < Infinity && <div className="rounded-lg border border-amber-500/40 bg-amber-950/20 px-3 py-2 text-xs text-amber-200 self-center">Usage limit hit · continues at {new Date(limitAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</div>}
-        </div>
-      </header>
-
-      {needsYou.length > 0 && (
-        <section className="px-6 pt-4">
-          <h2 className="text-xs font-semibold uppercase tracking-wide text-amber-300/90 mb-2">Needs you · {needsYou.length}</h2>
-          <div className="flex gap-3 overflow-x-auto pb-1">
-            {[...needsYou].sort((a, b) => a.updatedAt - b.updatedAt).slice(0, 8).map(w => {
-              const act = action(w)
-              return (
-                <div key={w.id} className={`min-w-[250px] max-w-[280px] rounded-lg border p-3 ${w.current.state === 'failed' ? 'border-red-500/40 bg-red-950/20' : 'border-amber-400/40 bg-amber-950/20'}`}>
-                  <div className="flex items-center gap-2"><Node s={w.current} /><span className="text-xs text-gray-400">{w.current.label}</span></div>
-                  <div className="mt-2 text-sm truncate" title={w.title}>{w.title}</div>
-                  <div className={`text-xs ${TEXT[w.current.state]}`}>{w.current.detail}</div>
-                  {act && <button onClick={act[1]} className="mt-2 text-xs px-2.5 py-1 rounded-md bg-amber-400 text-black hover:bg-amber-300 font-medium">{act[0]}</button>}
-                </div>
-              )
-            })}
-            {needsYou.length > 8 && <button onClick={() => setShow('needs-you')} className="min-w-[120px] rounded-lg border border-amber-400/30 text-xs text-amber-200 hover:bg-amber-950/30">+{needsYou.length - 8} more</button>}
-          </div>
-        </section>
-      )}
-
-      <section className="px-6 pt-5 pb-8 flex-1">
-        <div className="flex flex-wrap items-center gap-2 px-3 pb-3">
-          <input value={q} onChange={e => setQ(e.target.value)} placeholder="Find by title, epic or PR" className="w-64 bg-gray-900 border border-gray-700 focus:border-blue-500 rounded-md px-2.5 py-1 text-sm outline-none placeholder-gray-600" />
-          <select value={repo} onChange={e => setRepo(e.target.value)} className="bg-gray-900 border border-gray-700 rounded-md px-2 py-1 text-sm"><option value="">All repos</option>{repos.map(r => <option key={r}>{r}</option>)}</select>
-          {(show !== 'all' || stage || repo || q) && <button onClick={() => { setShow('all'); setStage(null); setRepo(''); setQ('') }} className="text-xs px-2 py-1 rounded border border-gray-700 hover:bg-gray-800">Clear filters · showing {visible.length} of {active.length}</button>}
-          <label className="ml-auto flex items-center gap-1.5 text-xs text-gray-400"><input type="checkbox" checked={compact} onChange={e => setCompact(e.target.checked)} /> Compact</label>
-        </div>
-        <div className="sticky top-0 z-20 bg-gray-950/95 backdrop-blur grid grid-cols-[minmax(220px,280px)_1fr_110px] gap-4 px-3 py-2 border-b border-gray-800/70">
-          <span className="text-xs text-gray-500">{visible.length === active.length ? `${active.length} in progress` : `${visible.length} of ${active.length}`}</span>
-          <div className="grid grid-cols-7">
-            {STAGES.map(([id, label]) => (
-              <div key={id} onClick={() => setStage(stage === id ? null : id)} className={`text-center cursor-pointer rounded ${stage === id ? 'bg-blue-950/50 ring-1 ring-blue-500/50' : 'hover:bg-gray-900'}`} title="Show only items at this stage">
-                <div className="text-[11px] font-medium text-gray-300">{label}</div>
-                <div className={`text-[11px] tabular-nums ${atStage(id) ? 'text-blue-300' : 'text-gray-700'}`}>{atStage(id)}</div>
-              </div>
-            ))}
-          </div>
-          <span />
-        </div>
-        {!active.length && <div className="text-sm text-gray-500 px-3 py-10 text-center">Nothing in progress. Type what to build above, and it shows up here.</div>}
-        {groups.map(g => {
-          const list = visible.filter(w => groupOf(w) === g)
-          const all = items.filter(w => groupOf(w) === g)
-          const isEpic = list.some(w => w.epic === g)
-          const lanes = all.flatMap(w => w.lanes)
-          const merged = lanes.filter(l => l.stages.find(x => x.id === 'merge')?.state === 'done').length
-          const shipped = all.length - list.length
-          const pct = lanes.length ? merged / lanes.length : shipped / all.length
-          const repos = Array.from(new Set(all.map(w => w.project)))
+    <div className="absolute inset-0 flex bg-[#0E0F11] text-[#E6E7E9] text-[13px]">
+      <nav className="w-[212px] shrink-0 border-r border-[#1C1E22] flex flex-col px-2 py-3 gap-0.5">
+        <div className="px-2 pb-3 text-[15px] font-medium">Factory</div>
+        {nav('inbox', 'Inbox', toDecide, true)}
+        {nav('active', 'Active', active.length)}
+        {nav('queue', 'Queue', count('queued'))}
+        {nav('shipped', 'Shipped', done.length)}
+        {epics.length > 0 && <div className="px-2 pt-5 pb-1 text-[11px] text-[#63666E]">Epics</div>}
+        {epics.map(e => {
+          const all = items.filter(w => w.epic === e)
+          const n = needsYou.filter(w => w.epic === e).length
           return (
-            <div key={g} className={`mt-4 ${isEpic ? 'rounded-xl border border-violet-500/25 bg-violet-950/10 pb-1' : ''}`}>
-              <div className={`flex items-center gap-3 px-3 mb-1 ${isEpic ? 'pt-2.5' : ''}`}>
-                {isEpic && <span className="text-[10px] font-semibold uppercase tracking-wide px-1.5 py-0.5 rounded bg-violet-500/20 text-violet-300">Epic</span>}
-                <h3 className="text-sm font-semibold text-gray-200">{g}</h3>
-                <span className="text-[11px] text-gray-500">
-                  {all.length} pipeline{all.length === 1 ? '' : 's'} · {lanes.length} PR{lanes.length === 1 ? '' : 's'}{merged ? ` · ${merged} merged` : ''}{isEpic && repos.length > 1 ? ` · ${repos.join(', ')}` : ''}
-                </span>
-                <div className="flex-1 h-1 rounded bg-gray-800 overflow-hidden max-w-[200px]">
-                  <div className="h-full bg-emerald-500/70" style={{ width: `${Math.round(100 * pct)}%` }} />
-                </div>
-              </div>
-              {list.map(row)}
-            </div>
+            <button key={e} onClick={() => { setEpicPick(epicPick === e ? null : e); if (view === 'inbox') setView('active') }}
+              className={`w-full flex items-center gap-2 h-7 px-2 rounded-md text-left ${epicPick === e ? 'bg-[#1C1E22] text-[#E6E7E9]' : 'text-[#9A9DA5] hover:bg-[#151619]'}`}>
+              <span className="truncate">{e}</span>
+              <span className="ml-auto shrink-0 text-[11px] tabular-nums">{n > 0 && <span className="text-[#E2B340] mr-1.5">{n}</span>}<span className="text-[#63666E]">{all.filter(isDone).length}/{all.length}</span></span>
+            </button>
           )
         })}
-        {done.length > 0 && (
-          <div className="mt-6">
-            <button onClick={() => setShowDone(!showDone)} className="px-3 text-xs text-gray-500 hover:text-gray-300">{showDone ? '▾' : '▸'} Shipped · {done.length}</button>
-            {showDone && <div className="opacity-70">{done.map(row)}</div>}
-          </div>
+        <div className="mt-auto pt-3 border-t border-[#1C1E22] space-y-0.5">
+          <button onClick={() => setPanel('pipeline')} className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#151619]">
+            <div className="text-[#E6E7E9]">Default pipeline</div>
+            {cfg && <div className="text-[11px] text-[#63666E]">{AUTO_ROWS.filter(([k]) => cfg.defaults.auto[k]).length} of {AUTO_ROWS.length} steps automatic{cfg.defaults.supervisor ? ', supervisor on' : ''}</div>}
+          </button>
+          <button onClick={() => setPanel('sources')} className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#151619]">
+            <div className="text-[#E6E7E9]">Sources</div>
+            {cfg && <div className="text-[11px] text-[#63666E] truncate">Typed{cfg.sources.filter(s => s.status === 'running').map(s => `, #${s.channel.name}`).join('')}</div>}
+          </button>
+        </div>
+      </nav>
+
+      <main className="flex-1 min-w-0 flex flex-col">
+        {view === 'inbox' ? (
+          <DecisionInbox decisions={dec.open} steps={stepCards} auto={dec.auto} demo={!!demoDecisions} onClose={() => setView('active')}
+            onOpenSession={id => onOpenSession(id)}
+            onAnswer={async (id, body) => { await fetch('/api/factory/decisions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ...body }) }); loadDec() }} />
+        ) : (
+          <>
+            <header className="px-5 pt-4 pb-3 border-b border-[#1C1E22] space-y-3">
+              <div className="flex items-center h-10 rounded-lg border border-[#25272C] bg-[#151619] focus-within:border-[#6E79D6] pl-3 pr-1 gap-2">
+                <input ref={composer} value={goal} onChange={e => setGoal(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') start() }} aria-label="What to build"
+                  placeholder="Describe what to build, then press Enter" className="flex-1 min-w-0 bg-transparent outline-none placeholder-[#63666E]" />
+                <input value={epic} onChange={e => setEpic(e.target.value)} list="factory-epics" placeholder="+ Epic" aria-label="Epic"
+                  className="w-28 h-7 px-2 rounded-md bg-[#1C1E22] text-[12px] outline-none placeholder-[#9A9DA5] focus:ring-1 focus:ring-[#6E79D6]" />
+                <datalist id="factory-epics">{epics.map(e => <option key={e} value={e} />)}</datalist>
+                <select value={cwd} onChange={e => setCwd(e.target.value)} aria-label="Repository" className="h-7 max-w-[160px] px-2 rounded-md bg-[#1C1E22] text-[12px] text-[#C9CBD0] outline-none">
+                  {folders.map(f => <option key={f} value={f}>{f.split('/').at(-1)}</option>)}
+                  <option value="general">No repo</option>
+                </select>
+                <button onClick={start} disabled={!goal.trim()} className={`${primary} disabled:opacity-40`}>Start</button>
+              </div>
+              {error && <div className="text-[12px] text-[#E5534B]">{error}</div>}
+              <div className="flex items-center gap-4 text-[12px]">
+                {view === 'active' && filters.map(([f, label, tone]) => {
+                  const n = count(f)
+                  return (
+                    <button key={f} onClick={() => setShow(show === f ? 'all' : f)} disabled={!n && show !== f}
+                      className={`whitespace-nowrap ${show === f ? 'text-[#E6E7E9] underline underline-offset-4 decoration-[#6E79D6]' : 'text-[#9A9DA5] hover:text-[#E6E7E9]'} disabled:opacity-40 disabled:hover:text-[#9A9DA5]`}>
+                      <span className={`tabular-nums font-medium ${n ? tone : ''}`}>{n}</span> {label}
+                    </button>
+                  )
+                })}
+                {view !== 'active' && <span className="text-[#9A9DA5]">{view === 'queue' ? `${visible.length} waiting for a free build slot` : `${done.filter(w => w.updatedAt > week).length} shipped this week`}</span>}
+                {limitAt < Infinity && <span className="text-[#E2B340]">Usage limit: resumes {new Date(limitAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
+                <input value={q} onChange={e => setQ(e.target.value)} placeholder="Filter" aria-label="Filter"
+                  className="ml-auto w-44 h-7 px-2 rounded-md bg-[#151619] border border-[#25272C] focus:border-[#6E79D6] outline-none placeholder-[#63666E]" />
+              </div>
+            </header>
+
+            <div className="flex-1 min-h-0 flex">
+              <div className="flex-1 min-w-0 overflow-y-auto">
+                {!visible.length && (
+                  <div className="py-16 text-center text-[#9A9DA5]">
+                    {view === 'active' && !active.length ? <>Nothing in progress. <button onClick={() => composer.current?.focus()} className="text-[#8F98E8] hover:underline">Describe what to build</button></>
+                      : view === 'queue' ? 'The queue is empty.'
+                      : view === 'shipped' ? 'Nothing shipped yet.'
+                      : <>Nothing matches. <button onClick={() => { setShow('all'); setEpicPick(null); setQ('') }} className="text-[#8F98E8] hover:underline">Clear filters</button></>}
+                  </div>
+                )}
+                {groups.map(g => {
+                  const list = visible.filter(w => groupOf(w) === g)
+                  const all = items.filter(w => groupOf(w) === g)
+                  const lanes = all.flatMap(w => w.lanes)
+                  const merged = lanes.filter(l => l.stages.find(x => x.id === 'merge')?.state === 'done').length
+                  const need = all.filter(w => needsYou.includes(w)).length
+                  const running = all.filter(w => !isDone(w) && !needsYou.includes(w)).length
+                  const shipped = all.filter(isDone).length
+                  const isFold = folded.has(g)
+                  return (
+                    <section key={g}>
+                      <button onClick={() => setFolded(s => { const n = new Set(s); if (n.has(g)) n.delete(g); else n.add(g); return n })}
+                        className="sticky top-0 z-10 w-full flex items-center gap-3 h-8 pl-3 pr-3 bg-[#121315] border-b border-[#1C1E22] text-[12px] text-left">
+                        <span className={`text-[#63666E] text-[10px] transition-transform ${isFold ? '' : 'rotate-90'}`}>▶</span>
+                        <span className="font-medium text-[#E6E7E9]">{g}</span>
+                        <span className="text-[#63666E] tabular-nums">{list.length}</span>
+                        <span className="flex h-[3px] w-24 rounded-full overflow-hidden bg-[#1C1E22]" title={`${shipped} shipped, ${running} running, ${need} need you`}>
+                          <span className="bg-[#4CB782]" style={{ width: `${100 * shipped / all.length}%` }} />
+                          <span className="bg-[#5B9DF0]" style={{ width: `${100 * running / all.length}%` }} />
+                          <span className="bg-[#E2B340]" style={{ width: `${100 * need / all.length}%` }} />
+                        </span>
+                        {lanes.length > 0 && <span className="text-[#9A9DA5] tabular-nums">{merged}/{lanes.length} PRs merged</span>}
+                        {need > 0 && <span className="text-[#E2B340] tabular-nums">{need} need you</span>}
+                      </button>
+                      {!isFold && list.map(row)}
+                    </section>
+                  )
+                })}
+              </div>
+              {picked && <Detail w={picked} act={action(picked)} primary={primary} ghost={ghost} onClose={() => setSel(null)} onOpenSession={onOpenSession} onAutomate={onAutomate} />}
+            </div>
+          </>
         )}
-      </section>
+      </main>
+
+      {panel && (
+        <div className="fixed inset-0 z-40 bg-black/50" onClick={() => setPanel(null)}>
+          <aside onClick={e => e.stopPropagation()} className="absolute right-0 inset-y-0 w-[520px] bg-[#151619] border-l border-[#25272C] shadow-2xl overflow-y-auto">
+            <div className="flex items-center h-12 px-5 border-b border-[#25272C]">
+              <span className="text-[15px] font-medium">{panel === 'pipeline' ? 'Default pipeline' : 'Sources'}</span>
+              <button onClick={() => setPanel(null)} aria-label="Close" className="ml-auto text-[#9A9DA5] hover:text-[#E6E7E9]">✕</button>
+            </div>
+            <FactorySettings panel={panel} cfg={cfg} reload={loadCfg} folders={folders} orgId={orgId} />
+          </aside>
+        </div>
+      )}
     </div>
   )
 }
 
-// Default pipeline + where work comes from
-function FactorySettings({ cfg, reload: load, folders, orgId, initialPanel = null }: { cfg: FactoryConfig | null; reload: () => void; folders: string[]; orgId: string; initialPanel?: 'pipeline' | 'sources' | null }) {
-  const [panel, setPanel] = useState<'pipeline' | 'sources' | null>(initialPanel)
+// The full pipeline for one item: stepper, PR lanes, timeline
+function Detail({ w, act, primary, ghost, onClose, onOpenSession, onAutomate }: {
+  w: WorkItem; act: [string, () => void] | null; primary: string; ghost: string
+  onClose: () => void; onOpenSession: (id: string) => void; onAutomate: (id: string) => void
+}) {
+  return (
+    <aside className="w-[440px] shrink-0 border-l border-[#1C1E22] bg-[#121315] overflow-y-auto">
+      <div className="px-5 pt-4 pb-4 border-b border-[#1C1E22]">
+        <div className="flex items-start gap-3">
+          <h2 className="text-[17px] font-medium leading-snug">{w.title}</h2>
+          <button onClick={onClose} aria-label="Close" className="ml-auto text-[#63666E] hover:text-[#E6E7E9]">✕</button>
+        </div>
+        <div className="mt-1 text-[12px] text-[#9A9DA5]">{w.stages[0].detail}, {w.project}{w.epic ? `, ${w.epic}` : ''}. Started {ago(w.createdAt)} ago</div>
+        <div className="mt-3 flex gap-2">
+          {act && !isDone(w) && <button onClick={act[1]} className={w.current.state === 'needs-you' ? primary : ghost}>{act[0]}</button>}
+          {w.liveId && act?.[0] !== 'Open session' && <button onClick={() => onOpenSession(w.liveId!)} className={ghost}>Open session</button>}
+          {w.liveId && <button onClick={() => onAutomate(w.liveId!)} className={ghost}>Pipeline settings</button>}
+        </div>
+      </div>
+
+      <ol className="px-5 py-4 border-b border-[#1C1E22]">
+        {w.stages.map((s, i) => (
+          <li key={s.id} className="relative flex gap-3 pb-3 last:pb-0">
+            {i < w.stages.length - 1 && <span className={`absolute left-[6.5px] top-4 bottom-0 w-px ${s.state === 'done' ? 'bg-[#4A4D55]' : 'bg-[#25272C]'}`} />}
+            <span className="relative pt-0.5"><Glyph state={s.state === 'todo' || s.state === 'skipped' ? 'todo' : s.state} /></span>
+            <div className="min-w-0">
+              <div className={s.state === 'todo' || s.state === 'skipped' ? 'text-[#63666E]' : 'text-[#E6E7E9]'}>{s.label}</div>
+              {(s.detail || s.state === 'skipped') && <div className={`text-[12px] ${s.state === 'done' ? 'text-[#9A9DA5]' : TEXT[s.state]}`}>{s.detail || 'Skipped'}</div>}
+            </div>
+          </li>
+        ))}
+      </ol>
+
+      {w.lanes.length > 1 && (
+        <div className="px-5 py-4 border-b border-[#1C1E22] space-y-2">
+          <div className="text-[11px] text-[#63666E]">{w.lanes.length} pull requests</div>
+          {w.lanes.map(l => (
+            <div key={l.url} className="grid grid-cols-[96px_84px_minmax(0,1fr)] gap-3 items-center text-[12px]">
+              <a href={l.url} target="_blank" rel="noreferrer" className="font-mono text-[#8F98E8] hover:underline truncate" title={l.title}>{l.label}</a>
+              <Bar stages={l.stages} />
+              <span className="truncate"><span className="text-[#9A9DA5]">{l.current.label}</span> <span className={TEXT[l.current.state]}>{l.current.detail}</span></span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="px-5 py-4">
+        <div className="text-[11px] text-[#63666E] mb-2">Activity</div>
+        {w.pipeline?.log.length
+          ? <ol className="space-y-1.5">
+              {w.pipeline.log.slice(-12).reverse().map((l, i) => (
+                <li key={i} className="flex gap-3 text-[12px]"><span className="shrink-0 w-10 text-[#63666E] tabular-nums">{new Date(l.t).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span><span className="text-[#C9CBD0]">{l.text}</span></li>
+              ))}
+            </ol>
+          : <div className="text-[12px] text-[#63666E]">No activity yet.</div>}
+        {w.lanes.length === 1 && <a href={w.lanes[0].url} target="_blank" rel="noreferrer" className="mt-3 inline-block font-mono text-[12px] text-[#8F98E8] hover:underline">{shortPr(w.lanes[0].url)}</a>}
+      </div>
+    </aside>
+  )
+}
+
+// Default pipeline + where work comes from (shown in the side drawer)
+function FactorySettings({ panel, cfg, reload: load, folders, orgId }: { panel: 'pipeline' | 'sources'; cfg: FactoryConfig | null; reload: () => void; folders: string[]; orgId: string }) {
   const [draft, setDraft] = useState<FactoryConfig['defaults'] | null>(null)
   const [chText, setChText] = useState(''), [ch, setCh] = useState<SlackChannel | null>(null)
   const [srcCwd, setSrcCwd] = useState(folders[0] ?? ''), [srcEpic, setSrcEpic] = useState('')
   const [err, setErr] = useState<string | null>(null)
-  if (!cfg) return null
+  if (!cfg) return <div className="p-5 text-[#63666E]">Loading settings…</div>
   const d = draft ?? cfg.defaults
   const call = async (method: string, body?: object, q = '') => {
     const r = await fetch('/api/factory' + q, { method, headers: { 'Content-Type': 'application/json' }, body: body && JSON.stringify(body) })
@@ -355,87 +399,72 @@ function FactorySettings({ cfg, reload: load, folders, orgId, initialPanel = nul
     setErr(null); load(); return true
   }
   const plan = shipPlan(d.auto, { channel: d.slackChannel?.name ?? null, maxRounds: d.maxRounds, postMerge: d.auto.postMerge })
-  const running = cfg.sources.filter(s => s.status === 'running')
-  const chip = 'text-xs px-2.5 py-1 rounded-md border transition-colors'
-  const input = 'bg-gray-950 border border-gray-700 focus:border-blue-500 rounded-md px-2.5 py-1.5 text-sm outline-none placeholder-gray-600'
-  return (
-    <div className="mt-3">
-      <div className="flex flex-wrap items-center gap-2 text-xs text-gray-400">
-        <button onClick={() => setPanel(panel === 'pipeline' ? null : 'pipeline')} className={`${chip} ${panel === 'pipeline' ? 'border-blue-500 text-blue-200' : 'border-gray-700 hover:bg-gray-800'}`}>
-          ⚙ Default pipeline: {AUTO_ROWS.filter(([k]) => d.auto[k]).length} of {AUTO_ROWS.length} steps automatic · {d.maxParallel} at once{d.slackChannel ? ` · #${d.slackChannel.name}` : ''}
-        </button>
-        <button onClick={() => setPanel(panel === 'sources' ? null : 'sources')} className={`${chip} ${panel === 'sources' ? 'border-blue-500 text-blue-200' : 'border-gray-700 hover:bg-gray-800'}`}>
-          ⤵ Sources: typed{running.map(s => ` · #${s.channel.name}`).join('')}
-        </button>
-        <span className="text-gray-600">Linear: coming next</span>
+  const input = 'h-8 bg-[#0E0F11] border border-[#25272C] focus:border-[#6E79D6] rounded-md px-2.5 text-[13px] outline-none placeholder-[#63666E]'
+  const num = `${input} w-16 tabular-nums`
+  const rowCls = 'flex items-center justify-between gap-3 text-[13px] text-[#C9CBD0]'
+  if (panel === 'sources') return (
+    <div className="p-5 space-y-4">
+      <p className="text-[12px] text-[#9A9DA5]">Watch a Slack channel. Every new request there becomes a task and starts on its own, and the bot replies in the thread.</p>
+      <div className="grid grid-cols-2 gap-2">
+        <SlackChannelPicker value={chText} onChange={(v, c) => { setChText(v); setCh(c) }} className={`${input} w-full`} />
+        <select value={srcCwd} onChange={e => setSrcCwd(e.target.value)} className={input}>{folders.map(f => <option key={f} value={f}>{f.split('/').at(-1)}</option>)}</select>
+        <input value={srcEpic} onChange={e => setSrcEpic(e.target.value)} placeholder="Epic (optional)" className={input} />
+        <button disabled={!chText.replace(/^#/, '').trim() || !srcCwd} onClick={async () => { if (await call('POST', { channel: { id: ch?.id ?? '', name: chText.replace(/^#/, '').trim() }, cwd: srcCwd, epic: srcEpic, orgId: orgId === 'all' ? 'default' : orgId })) { setChText(''); setSrcEpic('') } }}
+          className="h-8 rounded-md bg-[#6E79D6] hover:bg-[#7C86E0] text-white text-[13px] font-medium disabled:opacity-40">Watch channel</button>
       </div>
-      {panel === 'pipeline' && (
-        <div className="mt-3 rounded-xl border border-gray-800 bg-gray-900/60 p-4 grid grid-cols-[1fr_1fr] gap-6">
-          <div className="space-y-3">
-            <p className="text-xs text-gray-400">Every new Factory task runs this. Pick what happens on its own; the rest asks you.</p>
-            <AutoPresets auto={d.auto} onPick={steps => setDraft({ ...d, auto: { ...d.auto, ...steps } })}>
-              <div className="space-y-1.5 mt-2">
-                {AUTO_ROWS.map(([k, label, hint]) => (
-                  <label key={k} className="flex items-center gap-2 text-xs text-gray-300" title={hint}>
-                    <input type="checkbox" checked={d.auto[k]} onChange={e => setDraft({ ...d, auto: { ...d.auto, [k]: e.target.checked } as AutoSteps })} /> {label}
-                  </label>
-                ))}
-              </div>
-            </AutoPresets>
-            <div className="flex items-center gap-2 text-xs text-gray-300">
-              <span>Post PRs for review in</span>
-              <SlackChannelPicker value={d.slackChannel ? `#${d.slackChannel.name}` : ''} onChange={(v, c) => setDraft({ ...d, slackChannel: v.replace(/^#/, '').trim() ? { id: c?.id ?? '', name: v.replace(/^#/, '').trim() } : null })} className={`${input} w-48`} />
+      <div className="divide-y divide-[#1C1E22] border-t border-[#1C1E22]">
+        {!cfg.sources.length && <div className="py-4 text-[12px] text-[#63666E]">No channels watched. Work only comes from what you type.</div>}
+        {cfg.sources.map(s => (
+          <div key={s.id} className="py-3 flex items-center gap-3 text-[13px]">
+            <Glyph state={s.status === 'running' ? 'active' : 'todo'} />
+            <div className="min-w-0">
+              <div><span className="text-[#E6E7E9]">#{s.channel.name}</span> <span className="text-[#9A9DA5]">to {s.cwd.split('/').at(-1)}{s.epic ? `, ${s.epic}` : ''}</span></div>
+              <div className="text-[11px] text-[#63666E] truncate">{s.lastRunAt ? `Checked ${ago(s.lastRunAt)} ago` : 'First check soon'}. {s.seen.length} taken. {s.log.at(-1)?.text ?? ''}</div>
             </div>
-            <label className="flex items-center gap-2 text-xs text-gray-300" title="More at once uses more memory and reaches the Claude usage limit sooner">Build at most
-              <input type="number" min={1} max={50} value={d.maxParallel} onChange={e => setDraft({ ...d, maxParallel: Number(e.target.value) })} className={`${input} w-16`} /> at once; the rest wait in the queue
-            </label>
-            <label className="flex items-center gap-2 text-xs text-gray-300" title="A separate agent answers low-risk questions (run tests, read files, the obvious technical choice). Production, deletes, secrets, messages to people, merges and product choices always come to you">
-              <input type="checkbox" checked={d.supervisor} onChange={e => setDraft({ ...d, supervisor: e.target.checked })} /> Supervisor answers safe questions for me
-            </label>
-            <label className="flex items-center gap-2 text-xs text-gray-300" title="Attention cap: new work waits while this many items wait on you">Pause new work when
-              <input type="number" min={1} max={100} value={d.maxWaiting} onChange={e => setDraft({ ...d, maxWaiting: Number(e.target.value) })} className={`${input} w-16`} /> items wait on me
-            </label>
-            <label className="flex items-center gap-2 text-xs text-gray-300">Fix rounds per PR
-              <input type="number" min={1} max={10} value={d.maxRounds} onChange={e => setDraft({ ...d, maxRounds: Number(e.target.value) })} className={`${input} w-16`} />
-            </label>
-            {d.auto.postMerge && <textarea value={d.postMergeChecks} onChange={e => setDraft({ ...d, postMergeChecks: e.target.value })} rows={2} placeholder="After merge, also verify… (optional)" className={`${input} w-full`} />}
-            <div className="flex gap-2">
-              <button disabled={!draft} onClick={async () => { if (await call('PUT', { defaults: d })) setDraft(null) }} className="text-xs px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-40">Save</button>
-              {draft && <button onClick={() => setDraft(null)} className="text-xs px-3 py-1.5 rounded-md border border-gray-700">Cancel</button>}
-            </div>
+            <button onClick={() => call('PATCH', { id: s.id, status: s.status === 'running' ? 'stopped' : 'running' })} className="ml-auto h-7 px-2.5 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[12px]">{s.status === 'running' ? 'Stop' : 'Start'}</button>
+            <button onClick={() => call('DELETE', undefined, `?id=${s.id}`)} className="h-7 px-2.5 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[12px] text-[#9A9DA5]">Remove</button>
           </div>
-          <ol className="space-y-2">
-            {['Agent builds it in its own branch', ...plan].map((l, i) => (
-              <li key={l} className="flex items-start gap-2 text-xs text-gray-300">
-                <span className="w-5 h-5 shrink-0 rounded-full bg-blue-500/20 text-blue-200 grid place-items-center text-[10px]">{i + 1}</span>{l}
-              </li>
-            ))}
-          </ol>
-        </div>
-      )}
-      {panel === 'sources' && (
-        <div className="mt-3 rounded-xl border border-gray-800 bg-gray-900/60 p-4 space-y-3">
-          <p className="text-xs text-gray-400">Watch a Slack channel: every new request there becomes a task and starts on its own. The bot replies in the thread.</p>
-          <div className="flex flex-wrap gap-2 items-center">
-            <SlackChannelPicker value={chText} onChange={(v, c) => { setChText(v); setCh(c) }} className={`${input} w-48`} />
-            <select value={srcCwd} onChange={e => setSrcCwd(e.target.value)} className={`${input} max-w-[200px]`}>{folders.map(f => <option key={f} value={f}>{f.split('/').at(-1)}</option>)}</select>
-            <input value={srcEpic} onChange={e => setSrcEpic(e.target.value)} placeholder="Epic (optional)" className={`${input} w-40`} />
-            <button disabled={!chText.replace(/^#/, '').trim() || !srcCwd} onClick={async () => { if (await call('POST', { channel: { id: ch?.id ?? '', name: chText.replace(/^#/, '').trim() }, cwd: srcCwd, epic: srcEpic, orgId: orgId === 'all' ? 'default' : orgId })) { setChText(''); setSrcEpic('') } }}
-              className="text-xs px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-40">+ Watch channel</button>
-          </div>
-          {cfg.sources.map(s => (
-            <div key={s.id} className="flex items-center gap-3 text-xs">
-              <span className={`w-2 h-2 rounded-full ${s.status === 'running' ? 'bg-emerald-400' : 'bg-gray-600'}`} />
-              <span className="text-gray-200">#{s.channel.name}</span><span className="text-gray-500">→ {s.cwd.split('/').at(-1)}{s.epic ? ` · ${s.epic}` : ''}</span>
-              <span className="text-gray-600">{s.lastRunAt ? `checked ${ago(s.lastRunAt)} ago` : 'first check soon'} · {s.seen.length} taken</span>
-              {s.log.at(-1) && <span className="text-gray-500 truncate max-w-[320px]">{s.log.at(-1)!.text}</span>}
-              <button onClick={() => call('PATCH', { id: s.id, status: s.status === 'running' ? 'stopped' : 'running' })} className="ml-auto px-2 py-0.5 rounded border border-gray-700 hover:bg-gray-800">{s.status === 'running' ? 'Stop' : 'Start'}</button>
-              <button onClick={() => call('DELETE', undefined, `?id=${s.id}`)} className="px-2 py-0.5 rounded border border-gray-700 hover:bg-gray-800 text-gray-400">Remove</button>
-            </div>
+        ))}
+      </div>
+      <p className="text-[12px] text-[#63666E]">Linear is next.</p>
+      {err && <div className="text-[12px] text-[#E5534B]">{err}</div>}
+    </div>
+  )
+  return (
+    <div className="p-5 space-y-5">
+      <p className="text-[12px] text-[#9A9DA5]">Every new Factory task runs this. Pick what happens on its own; the rest asks you.</p>
+      <AutoPresets auto={d.auto} onPick={steps => setDraft({ ...d, auto: { ...d.auto, ...steps } })}>
+        <div className="space-y-2 mt-3">
+          {AUTO_ROWS.map(([k, label, hint]) => (
+            <label key={k} className="flex items-center gap-2 text-[13px] text-[#C9CBD0]" title={hint}>
+              <input type="checkbox" className="accent-[#6E79D6]" checked={d.auto[k]} onChange={e => setDraft({ ...d, auto: { ...d.auto, [k]: e.target.checked } as AutoSteps })} /> {label}
+            </label>
           ))}
-          {err && <div className="text-xs text-red-400">{err}</div>}
         </div>
-      )}
+      </AutoPresets>
+      <div className="space-y-3 border-t border-[#25272C] pt-4">
+        <label className="flex items-center gap-2 text-[13px] text-[#C9CBD0]" title="A separate agent answers low-risk questions. Production, deletes, secrets, messages to people, merges and product choices always come to you">
+          <input type="checkbox" className="accent-[#6E79D6]" checked={d.supervisor} onChange={e => setDraft({ ...d, supervisor: e.target.checked })} /> Supervisor answers safe questions for me
+        </label>
+        <div className={rowCls}><span>Post PRs for review in</span><SlackChannelPicker value={d.slackChannel ? `#${d.slackChannel.name}` : ''} onChange={(v, c) => setDraft({ ...d, slackChannel: v.replace(/^#/, '').trim() ? { id: c?.id ?? '', name: v.replace(/^#/, '').trim() } : null })} className={`${input} w-48`} /></div>
+        <label className={rowCls} title="More at once uses more memory and reaches the usage limit sooner"><span>Build at most, at once</span><input type="number" min={1} max={50} value={d.maxParallel} onChange={e => setDraft({ ...d, maxParallel: Number(e.target.value) })} className={num} /></label>
+        <label className={rowCls} title="New work waits while this many items wait on you"><span>Pause new work when this many wait on me</span><input type="number" min={1} max={100} value={d.maxWaiting} onChange={e => setDraft({ ...d, maxWaiting: Number(e.target.value) })} className={num} /></label>
+        <label className={rowCls}><span>Fix rounds per PR</span><input type="number" min={1} max={10} value={d.maxRounds} onChange={e => setDraft({ ...d, maxRounds: Number(e.target.value) })} className={num} /></label>
+        {d.auto.postMerge && <textarea value={d.postMergeChecks} onChange={e => setDraft({ ...d, postMergeChecks: e.target.value })} rows={2} placeholder="After merge, also verify (optional)" className={`${input} h-auto py-2 w-full`} />}
+      </div>
+      <div className="border-t border-[#25272C] pt-4">
+        <div className="text-[11px] text-[#63666E] mb-2">What happens</div>
+        <ol className="space-y-1.5">
+          {['Agent builds it in its own branch', ...plan].map((l, i) => (
+            <li key={l} className="flex gap-3 text-[13px] text-[#C9CBD0]"><span className="w-4 text-right text-[#63666E] tabular-nums">{i + 1}</span>{l}</li>
+          ))}
+        </ol>
+      </div>
+      <div className="flex gap-2">
+        <button disabled={!draft} onClick={async () => { if (await call('PUT', { defaults: d })) setDraft(null) }} className="h-8 px-3 rounded-md bg-[#6E79D6] hover:bg-[#7C86E0] text-white text-[13px] font-medium disabled:opacity-40">Save</button>
+        {draft && <button onClick={() => setDraft(null)} className="h-8 px-3 rounded-md border border-[#25272C] text-[13px]">Cancel</button>}
+      </div>
+      {err && <div className="text-[12px] text-[#E5534B]">{err}</div>}
     </div>
   )
 }

@@ -5,6 +5,7 @@ import { notFound } from 'next/navigation'
 import { PipelinePage } from '../components/PipelinePage'
 import { TaskBoard } from '../components/TaskBoard'
 import { FactoryPage } from '../components/FactoryPage'
+import type { Decision } from '@/lib/factoryDecisions'
 import { Sidebar } from '../components/Sidebar'
 import { NewSessionDialog } from '../components/NewSessionDialog'
 import { AgentsView } from '../components/AgentsView'
@@ -152,10 +153,37 @@ function FactoryScene() {
   return (
     <div className="fixed inset-0">
       <FactoryPage initialPanel={new URLSearchParams(location.search).get('panel') as 'pipeline' | 'sources' | null} orgId="all" folders={[REPO, API]} liveSessions={sessions} pipelines={pipelines} demoTasks={tasks}
+        initialInbox={new URLSearchParams(location.search).get('inbox') === '1'} initialSel={new URLSearchParams(location.search).get('sel')} demoDecisions={DEMO_DECISIONS}
         onOpenSession={noop} onReview={noop} onAutomate={noop} onAct={noop} />
     </div>
   )
 }
+
+const DEMO_DECISIONS: { open: Decision[]; auto: Decision[] } = (() => {
+  const at = Date.now()
+  const base = { key: '', taskId: '', liveId: 'demo', status: 'open' as const }
+  return {
+    open: [
+      { ...base, id: 'd1', title: 'Add idempotency keys to the payouts API', kind: 'permission', at: at - 42 * 60000,
+        question: 'Bash command\n\n  psql "$PROD_DATABASE_URL" -c "ALTER TABLE payouts ADD COLUMN idempotency_key text"\n\nDo you want to proceed?',
+        options: [{ n: '1', label: 'Yes' }, { n: '2', label: "Yes, and don't ask again for psql" }, { n: '3', label: 'No, tell Claude what to do differently' }],
+        advice: { action: 'escalate', answer: '3', risk: 'high', why: 'Writes to the production database. Migrations should go through the migration file in the PR, not a live ALTER.' } },
+      { ...base, id: 'd2', title: 'Payout status page for finance', kind: 'plan', at: at - 18 * 60000,
+        question: 'Plan\n1. Add /finance/payouts route behind the finance role\n2. Table of payouts with status, amount, retries\n3. CSV export\n\nWould you like to proceed?',
+        options: [{ n: '1', label: 'Yes, auto-accept edits' }, { n: '2', label: 'Yes, manually approve edits' }, { n: '3', label: 'No, keep planning' }],
+        advice: { action: 'escalate', answer: '2', risk: 'low', why: 'Product scope: a new page for another team. Plan looks right; CSV export was not in the request.' } },
+      { ...base, id: 'd3', title: 'Retry session cookies (48)', kind: 'question', at: at - 6 * 60000,
+        question: 'Should expired cookies be refreshed silently or should the user be logged out?',
+        options: [{ n: '1', label: 'Refresh silently' }, { n: '2', label: 'Log the user out' }],
+        advice: { action: 'escalate', answer: '1', risk: 'low', why: 'UX choice. The existing session code refreshes silently in two other places.' } },
+    ] as Decision[],
+    auto: [
+      { ...base, id: 'a1', status: 'auto', title: 'Remove search index (12)', kind: 'permission', at: at - 30 * 60000, answeredAt: at - 29 * 60000, answer: '1',
+        question: 'Bash command\n\n  npm test -- search\n\nDo you want to proceed?', options: [{ n: '1', label: 'Yes' }, { n: '2', label: 'No' }],
+        advice: { action: 'answer', answer: '1', risk: 'low', why: 'Runs the local test suite. No side effects.' } },
+    ] as Decision[],
+  }
+})()
 
 function BoardScene() {
   const [step, setStep] = useState(0)

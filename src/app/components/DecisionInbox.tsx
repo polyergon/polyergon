@@ -2,13 +2,16 @@
 import { useEffect, useState } from 'react'
 import type { Decision } from '@/lib/factoryDecisions'
 
-// One card at a time: what's asked, the supervisor's recommendation and why, and
-// the one key that answers it. Ordered by risk, then by how long it's been blocked.
+// Inbox after Linear: two-line rows on the left, one decision at a time on the
+// right with the supervisor's recommendation, answered from the keyboard.
+// Ordered by risk, then by how long it has been blocked.
 export interface StepCard { id: string; title: string; stage: string; detail: string; since: number; label: string; act: () => void; open?: () => void }
 type Card = { type: 'question'; d: Decision } | { type: 'step'; s: StepCard }
 
-const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d` }
+const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d` }
 const KIND: Record<string, string> = { permission: 'Permission', plan: 'Plan approval', question: 'Question', turn: 'Agent is waiting' }
+const keyOf = (c: Card) => c.type === 'question' ? c.d.id : c.s.id
+const sinceOf = (c: Card) => c.type === 'question' ? c.d.at : c.s.since
 
 export function DecisionInbox({ decisions, steps, auto, onAnswer, onOpenSession, onClose, demo }: {
   decisions: Decision[]
@@ -21,117 +24,147 @@ export function DecisionInbox({ decisions, steps, auto, onAnswer, onOpenSession,
 }) {
   const [tab, setTab] = useState<'inbox' | 'auto'>('inbox')
   const [i, setI] = useState(0)
+  const [gone, setGone] = useState<Set<string>>(new Set()) // demo: answered locally
   const [text, setText] = useState('')
   const risk = (c: Card) => c.type === 'question' ? (c.d.advice?.risk === 'high' || c.d.kind === 'permission' ? 0 : 1) : c.s.label === 'Merge' ? 0 : 2
-  const cards: Card[] = [
+  const cards: Card[] = ([
     ...decisions.filter(d => d.status === 'open').map(d => ({ type: 'question' as const, d })),
     ...steps.map(s => ({ type: 'step' as const, s })),
-  ].sort((a, b) => risk(a) - risk(b) || (a.type === 'question' ? a.d.at : a.s.since) - (b.type === 'question' ? b.d.at : b.s.since))
-  const c = cards[Math.min(i, cards.length - 1)]
+  ] as Card[]).filter(c => !gone.has(keyOf(c))).sort((a, b) => risk(a) - risk(b) || sinceOf(a) - sinceOf(b))
+  const at = Math.max(0, Math.min(i, cards.length - 1))
+  const c = cards[at]
   const thinking = decisions.filter(d => d.status === 'thinking').length
 
+  const next = () => { if (demo && c) setGone(s => new Set(s).add(keyOf(c))); setText('') }
   async function answer(body: { answer?: string; skip?: boolean }) {
     if (c?.type !== 'question') return
     if (!demo) await onAnswer(c.d.id, body)
-    setText('')
-    if (demo) setI(x => x + 1)
+    next()
   }
   function accept() {
     if (!c) return
-    if (c.type === 'step') { c.s.act(); if (demo) setI(x => x + 1); return }
+    if (c.type === 'step') { c.s.act(); next(); return }
     const a = text.trim() || c.d.advice?.answer
     if (a) answer({ answer: a })
   }
+  const open = () => { if (c) c.type === 'question' ? onOpenSession(c.d.liveId) : c.s.open?.() }
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'TEXTAREA' && e.key !== 'Escape' && !(e.key === 'Enter' && (e.metaKey || e.ctrlKey))) return
+      const tag = (e.target as HTMLElement)?.tagName
+      if ((tag === 'TEXTAREA' || tag === 'INPUT') && e.key !== 'Escape' && !(e.key === 'Enter' && (e.metaKey || e.ctrlKey))) return
       if (e.key === 'Escape') onClose()
-      else if (e.key === 'j' || e.key === 'ArrowRight') setI(x => Math.min(x + 1, cards.length - 1))
-      else if (e.key === 'k' || e.key === 'ArrowLeft') setI(x => Math.max(x - 1, 0))
+      else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); setI(Math.min(at + 1, cards.length - 1)) }
+      else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); setI(Math.max(at - 1, 0)) }
       else if (e.key === 'Enter' || e.key === 'y') { e.preventDefault(); accept() }
-      else if (e.key === 's') { if (c?.type === 'question') answer({ skip: true }); else setI(x => x + 1) }
-      else if (e.key === 'o' && c) { c.type === 'question' ? onOpenSession(c.d.liveId) : c.s.open?.() }
+      else if (e.key === 's') { if (c?.type === 'question') answer({ skip: true }); else setI(at + 1) }
+      else if (e.key === 'o') open()
       else if (/^[1-9]$/.test(e.key) && c?.type === 'question' && c.d.options.some(o => o.n === e.key)) answer({ answer: e.key })
     }
     window.addEventListener('keydown', on)
     return () => window.removeEventListener('keydown', on)
   })
 
-  const kbd = 'px-1.5 py-0.5 rounded bg-gray-800 border border-gray-700 text-[10px] text-gray-300 font-mono'
+  const kbd = 'ml-1.5 px-1 rounded border border-white/15 text-[10px] font-mono opacity-70'
+  const pill = (on: boolean) => `h-7 px-2.5 rounded-full text-[12px] ${on ? 'bg-[#1C1E22] text-[#E6E7E9]' : 'text-[#9A9DA5] hover:text-[#E6E7E9]'}`
   return (
-    <div className="fixed inset-0 z-50 bg-black/70 grid place-items-center p-6" onClick={onClose}>
-      <div className="w-full max-w-3xl rounded-2xl border border-gray-700 bg-gray-950 shadow-2xl" onClick={e => e.stopPropagation()}>
-        <div className="flex items-center gap-3 px-5 py-3 border-b border-gray-800">
-          <button onClick={() => setTab('inbox')} className={`text-sm font-semibold ${tab === 'inbox' ? 'text-white' : 'text-gray-500'}`}>Decide · {cards.length}</button>
-          <button onClick={() => setTab('auto')} className={`text-sm ${tab === 'auto' ? 'text-white font-semibold' : 'text-gray-500'}`}>Answered by the supervisor · {auto.length}</button>
-          {thinking > 0 && <span className="text-xs text-blue-300">Supervisor is looking at {thinking} more…</span>}
-          <button onClick={onClose} className="ml-auto text-gray-500 hover:text-gray-200">✕</button>
+    <div className="flex-1 min-h-0 flex">
+      <div className="w-[360px] shrink-0 border-r border-[#1C1E22] flex flex-col">
+        <div className="h-12 px-4 flex items-center gap-1 border-b border-[#1C1E22]">
+          <button onClick={() => setTab('inbox')} className={pill(tab === 'inbox')}>To decide <span className="tabular-nums text-[#63666E]">{cards.length}</span></button>
+          <button onClick={() => setTab('auto')} className={pill(tab === 'auto')}>Auto-answered <span className="tabular-nums text-[#63666E]">{auto.length}</span></button>
         </div>
+        {thinking > 0 && <div className="px-4 py-2 text-[12px] text-[#5B9DF0] border-b border-[#1C1E22]">Supervisor is reading {thinking} more</div>}
+        <div className="flex-1 overflow-y-auto">
+          {tab === 'inbox' && cards.map((x, n) => {
+            const hi = risk(x) === 0
+            return (
+              <button key={keyOf(x)} onClick={() => setI(n)}
+                className={`w-full text-left flex gap-3 px-4 py-2.5 border-b border-[#1A1C1F] ${n === at ? 'bg-[#1C1E22]' : 'hover:bg-[#151619]'}`}>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] text-[#E6E7E9]">{x.type === 'question' ? x.d.title : x.s.title}</div>
+                  <div className="truncate text-[12px] text-[#9A9DA5]">{x.type === 'question' ? `${KIND[x.d.kind]}: ${x.d.question.split('\n').filter(Boolean).at(-1) ?? ''}` : `${x.s.stage}: ${x.s.detail}`}</div>
+                </div>
+                <div className="shrink-0 flex flex-col items-end gap-1">
+                  <span className={`text-[11px] ${hi ? 'text-[#E5534B]' : 'text-[#E2B340]'}`}>{hi ? 'High impact' : x.type === 'step' ? x.s.label : 'Answer'}</span>
+                  <span className="text-[11px] tabular-nums text-[#63666E]">{ago(sinceOf(x))}</span>
+                </div>
+              </button>
+            )
+          })}
+          {tab === 'inbox' && !cards.length && <div className="p-6 text-[12px] text-[#63666E]">Empty.</div>}
+          {tab === 'auto' && (auto.length ? auto.map(d => (
+            <div key={d.id} className="px-4 py-2.5 border-b border-[#1A1C1F]">
+              <div className="flex gap-2 text-[13px]"><span className="truncate text-[#E6E7E9]">{d.title}</span><span className="ml-auto shrink-0 text-[11px] tabular-nums text-[#63666E]">{ago(d.answeredAt ?? d.at)}</span></div>
+              <div className="truncate text-[12px] text-[#9A9DA5]" title={d.question}>{d.question.split('\n').filter(Boolean).at(-1)}</div>
+              <div className="text-[12px] text-[#4CB782]">Answered: {d.options.find(o => o.n === d.answer)?.label ?? d.answer}</div>
+              {d.advice?.why && <div className="text-[11px] text-[#63666E]">{d.advice.why}</div>}
+            </div>
+          )) : <div className="p-6 text-[12px] text-[#63666E]">Safe questions the supervisor answers show up here, so you can check them.</div>)}
+        </div>
+      </div>
 
-        {tab === 'auto' ? (
-          <div className="max-h-[70vh] overflow-y-auto divide-y divide-gray-800">
-            {!auto.length && <div className="p-8 text-center text-sm text-gray-500">Nothing yet. Safe questions the supervisor answers show up here, so you can check them.</div>}
-            {auto.map(d => (
-              <div key={d.id} className="px-5 py-3 text-sm">
-                <div className="flex items-center gap-2 text-xs text-gray-500"><span>{d.title}</span><span>· {ago(d.answeredAt ?? d.at)} ago</span></div>
-                <div className="text-gray-300 truncate" title={d.question}>{d.question.split('\n').at(-1)}</div>
-                <div className="text-emerald-300">→ {d.options.find(o => o.n === d.answer)?.label ?? d.answer}</div>
-                {d.advice?.why && <div className="text-xs text-gray-500">{d.advice.why}</div>}
-              </div>
-            ))}
-          </div>
-        ) : !c ? (
-          <div className="p-12 text-center">
-            <div className="text-3xl">✓</div>
-            <div className="mt-2 text-gray-300">Nothing needs you.</div>
-            <div className="text-sm text-gray-500">{auto.length ? `The supervisor answered ${auto.length} on its own.` : 'New questions land here.'}</div>
+      <div className="flex-1 min-w-0 overflow-y-auto">
+        {!c ? (
+          <div className="h-full grid place-items-center text-center">
+            <div>
+              <div className="text-[15px] text-[#E6E7E9]">Nothing needs you</div>
+              <div className="mt-1 text-[13px] text-[#9A9DA5]">{auto.length ? `The supervisor answered ${auto.length} on its own.` : 'New questions land here.'}</div>
+              <button onClick={onClose} className="mt-4 h-8 px-3 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[13px]">View all work</button>
+            </div>
           </div>
         ) : (
-          <div className="p-5 space-y-4">
-            <div className="flex items-center gap-2 text-xs">
-              <span className={`px-2 py-0.5 rounded font-semibold ${risk(c) === 0 ? 'bg-red-500/20 text-red-300' : 'bg-amber-400/20 text-amber-300'}`}>{risk(c) === 0 ? 'High impact' : 'Needs your call'}</span>
-              <span className="text-gray-400">{c.type === 'question' ? KIND[c.d.kind] : c.s.stage}</span>
-              <span className="text-gray-600">· blocked {ago(c.type === 'question' ? c.d.at : c.s.since)}</span>
-              <span className="ml-auto text-gray-500">{Math.min(i, cards.length - 1) + 1} of {cards.length}</span>
+          <div className="max-w-[760px] px-8 py-6 space-y-5">
+            <div className="flex items-center gap-3 text-[12px]">
+              <span className={risk(c) === 0 ? 'text-[#E5534B]' : 'text-[#E2B340]'}>{risk(c) === 0 ? 'High impact' : 'Needs your call'}</span>
+              <span className="text-[#9A9DA5]">{c.type === 'question' ? KIND[c.d.kind] : c.s.stage}</span>
+              <span className="text-[#63666E]">Blocked {ago(sinceOf(c))}</span>
+              <span className="ml-auto tabular-nums text-[#63666E]">{at + 1} of {cards.length}</span>
             </div>
-            <h2 className="text-lg font-semibold text-gray-100">{c.type === 'question' ? c.d.title : c.s.title}</h2>
+            <h2 className="text-[20px] font-medium leading-snug text-[#E6E7E9]">{c.type === 'question' ? c.d.title : c.s.title}</h2>
 
             {c.type === 'question' ? (
               <>
-                <pre className="max-h-56 overflow-y-auto whitespace-pre-wrap rounded-lg bg-gray-900 border border-gray-800 p-3 text-xs text-gray-300 font-mono">{c.d.question}</pre>
+                <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-[#151619] border border-[#25272C] p-3 text-[12px] leading-relaxed text-[#C9CBD0] font-mono">{c.d.question}</pre>
                 {c.d.options.length > 0 && (
-                  <div className="flex flex-wrap gap-2">
-                    {c.d.options.map(o => (
-                      <button key={o.n} onClick={() => answer({ answer: o.n })}
-                        className={`text-sm px-3 py-1.5 rounded-lg border ${c.d.advice?.answer === o.n ? 'border-emerald-500 bg-emerald-950/40 text-emerald-200' : 'border-gray-700 hover:bg-gray-800 text-gray-200'}`}>
-                        <span className="text-gray-500 mr-1.5 font-mono">{o.n}</span>{o.label}
-                      </button>
-                    ))}
+                  <div className="grid gap-1.5">
+                    {c.d.options.map(o => {
+                      const rec = c.d.advice?.answer === o.n
+                      return (
+                        <button key={o.n} onClick={() => answer({ answer: o.n })}
+                          className={`flex items-center gap-3 h-10 px-3 rounded-lg border text-left text-[13px] active:scale-[0.99] ${rec ? 'border-[#6E79D6] bg-[#6E79D6]/10' : 'border-[#25272C] hover:bg-[#151619]'}`}>
+                          <span className="w-5 h-5 grid place-items-center rounded border border-[#34363C] text-[11px] font-mono text-[#9A9DA5]">{o.n}</span>
+                          <span className="text-[#E6E7E9]">{o.label}</span>
+                          {rec && <span className="ml-auto text-[11px] text-[#8F98E8]">Recommended</span>}
+                        </button>
+                      )
+                    })}
                   </div>
                 )}
                 {c.d.advice && c.d.advice.action !== 'none' && (
-                  <div className="rounded-lg border border-emerald-500/30 bg-emerald-950/20 p-3 text-sm">
-                    <div className="text-xs text-emerald-300/80 mb-1">Supervisor recommends</div>
-                    <div className="text-emerald-100">{c.d.options.find(o => o.n === c.d.advice!.answer)?.label ?? c.d.advice.answer}</div>
-                    <div className="text-xs text-gray-400 mt-1">{c.d.advice.why}</div>
+                  <div className="border-l-2 border-[#6E79D6] pl-3 text-[13px]">
+                    <div className="text-[#E6E7E9]">Supervisor recommends: {c.d.options.find(o => o.n === c.d.advice!.answer)?.label ?? c.d.advice.answer}</div>
+                    <div className="text-[12px] text-[#9A9DA5] mt-0.5">{c.d.advice.why}</div>
                   </div>
                 )}
-                <textarea value={text} onChange={e => setText(e.target.value)} rows={2} placeholder="Or write your own answer (⌘Enter to send)"
-                  className="w-full bg-gray-900 border border-gray-700 focus:border-blue-500 rounded-lg px-3 py-2 text-sm outline-none placeholder-gray-600" />
+                <div>
+                  <label htmlFor="own-answer" className="block text-[11px] text-[#63666E] mb-1.5">Your own answer</label>
+                  <textarea id="own-answer" value={text} onChange={e => setText(e.target.value)} rows={2} placeholder="Type it, then ⌘Enter"
+                    className="w-full bg-[#151619] border border-[#25272C] focus:border-[#6E79D6] rounded-lg px-3 py-2 text-[13px] outline-none placeholder-[#63666E]" />
+                </div>
               </>
             ) : (
-              <div className="rounded-lg bg-gray-900 border border-gray-800 p-3 text-sm text-amber-200">{c.s.detail}</div>
+              <div className="rounded-lg bg-[#151619] border border-[#25272C] p-3 text-[13px] text-[#E2B340]">{c.s.detail}</div>
             )}
 
             <div className="flex items-center gap-2">
               <button onClick={accept} disabled={c.type === 'question' && !text.trim() && !c.d.advice?.answer}
-                className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-sm font-medium">
-                {c.type === 'step' ? c.s.label : text.trim() ? 'Send my answer' : 'Accept recommendation'} <span className={kbd}>↵</span>
+                className="h-8 px-3 rounded-md bg-[#6E79D6] hover:bg-[#7C86E0] disabled:opacity-40 text-white text-[13px] font-medium active:scale-[0.98]">
+                {c.type === 'step' ? c.s.label : text.trim() ? 'Send answer' : 'Accept'}<span className={kbd}>↵</span>
               </button>
-              <button onClick={() => c.type === 'question' ? answer({ skip: true }) : setI(x => x + 1)} className="px-3 py-2 rounded-lg border border-gray-700 hover:bg-gray-800 text-sm">Skip <span className={kbd}>S</span></button>
-              <button onClick={() => c.type === 'question' ? onOpenSession(c.d.liveId) : c.s.open?.()} className="px-3 py-2 rounded-lg border border-gray-700 hover:bg-gray-800 text-sm">Open session <span className={kbd}>O</span></button>
-              <span className="ml-auto text-[11px] text-gray-600"><span className={kbd}>1-9</span> pick · <span className={kbd}>J</span>/<span className={kbd}>K</span> next/prev · <span className={kbd}>Esc</span></span>
+              <button onClick={() => c.type === 'question' ? answer({ skip: true }) : setI(at + 1)} className="h-8 px-3 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[13px]">Skip<span className={kbd}>S</span></button>
+              <button onClick={open} className="h-8 px-3 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[13px]">Open session<span className={kbd}>O</span></button>
+              <span className="ml-auto text-[11px] text-[#63666E]">J/K to move, 1-9 to pick, Esc to leave</span>
             </div>
           </div>
         )}
