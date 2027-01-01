@@ -6,18 +6,20 @@ import type { Decision } from '@/lib/factoryDecisions'
 // right with the supervisor's recommendation, answered from the keyboard.
 // Ordered by risk, then by how long it has been blocked.
 export interface StepCard { id: string; title: string; stage: string; detail: string; since: number; label: string; act: () => void; open?: () => void }
-type Card = { type: 'question'; d: Decision } | { type: 'step'; s: StepCard }
+type Card = { type: 'question'; d: Decision } | { type: 'step'; s: StepCard } | { type: 'check'; d: Decision } // check: an auto-answer picked for you to verify
 
 const ago = (t: number) => { const m = Math.round((Date.now() - t) / 60000); return m < 1 ? 'now' : m < 60 ? `${m}m` : m < 1440 ? `${Math.round(m / 60)}h` : `${Math.round(m / 1440)}d` }
 const KIND: Record<string, string> = { permission: 'Permission', plan: 'Plan approval', question: 'Question', turn: 'Agent is waiting' }
-const keyOf = (c: Card) => c.type === 'question' ? c.d.id : c.s.id
-const sinceOf = (c: Card) => c.type === 'question' ? c.d.at : c.s.since
+const keyOf = (c: Card) => c.type === 'step' ? c.s.id : c.d.id
+const sinceOf = (c: Card) => c.type === 'step' ? c.s.since : c.type === 'check' ? c.d.answeredAt ?? c.d.at : c.d.at
+const optLabel = (d: Decision) => d.options.find(o => o.n === d.answer)?.label ?? d.answer
 
-export function DecisionInbox({ decisions, steps, auto, onAnswer, onOpenSession, onClose, demo }: {
+export function DecisionInbox({ decisions, steps, auto, check, onAnswer, onOpenSession, onClose, demo }: {
   decisions: Decision[]
   steps: StepCard[]
   auto: Decision[] // answered by the supervisor, newest first
-  onAnswer: (id: string, body: { answer?: string; skip?: boolean }) => Promise<void>
+  check: Decision[] // a sample of those, for you to verify
+  onAnswer: (id: string, body: { answer?: string; skip?: boolean; audit?: 'ok' | 'wrong' }) => Promise<void>
   onOpenSession: (liveId: string) => void
   onClose: () => void
   demo?: boolean
@@ -26,10 +28,11 @@ export function DecisionInbox({ decisions, steps, auto, onAnswer, onOpenSession,
   const [i, setI] = useState(0)
   const [gone, setGone] = useState<Set<string>>(new Set()) // demo: answered locally
   const [text, setText] = useState('')
-  const risk = (c: Card) => c.type === 'question' ? (c.d.advice?.risk === 'high' || c.d.kind === 'permission' ? 0 : 1) : c.s.label === 'Merge' ? 0 : 2
+  const risk = (c: Card) => c.type === 'check' ? 3 : c.type === 'question' ? (c.d.advice?.risk === 'high' || c.d.kind === 'permission' ? 0 : 1) : c.s.label === 'Merge' ? 0 : 2
   const cards: Card[] = ([
     ...decisions.filter(d => d.status === 'open').map(d => ({ type: 'question' as const, d })),
     ...steps.map(s => ({ type: 'step' as const, s })),
+    ...check.map(d => ({ type: 'check' as const, d })),
   ] as Card[]).filter(c => !gone.has(keyOf(c))).sort((a, b) => risk(a) - risk(b) || sinceOf(a) - sinceOf(b))
   const at = Math.max(0, Math.min(i, cards.length - 1))
   const c = cards[at]
@@ -41,13 +44,19 @@ export function DecisionInbox({ decisions, steps, auto, onAnswer, onOpenSession,
     if (!demo) await onAnswer(c.d.id, body)
     next()
   }
+  async function audit(v: 'ok' | 'wrong') {
+    if (c?.type !== 'check') return
+    if (!demo) await onAnswer(c.d.id, { audit: v })
+    next()
+  }
   function accept() {
     if (!c) return
+    if (c.type === 'check') { audit('ok'); return }
     if (c.type === 'step') { c.s.act(); next(); return }
     const a = text.trim() || c.d.advice?.answer
     if (a) answer({ answer: a })
   }
-  const open = () => { if (c) c.type === 'question' ? onOpenSession(c.d.liveId) : c.s.open?.() }
+  const open = () => { if (c) c.type === 'step' ? c.s.open?.() : onOpenSession(c.d.liveId) }
 
   useEffect(() => {
     const on = (e: KeyboardEvent) => {
@@ -57,6 +66,7 @@ export function DecisionInbox({ decisions, steps, auto, onAnswer, onOpenSession,
       else if (e.key === 'j' || e.key === 'ArrowDown') { e.preventDefault(); setI(Math.min(at + 1, cards.length - 1)) }
       else if (e.key === 'k' || e.key === 'ArrowUp') { e.preventDefault(); setI(Math.max(at - 1, 0)) }
       else if (e.key === 'Enter' || e.key === 'y') { e.preventDefault(); accept() }
+      else if (e.key === 'w' && c?.type === 'check') audit('wrong')
       else if (e.key === 's') { if (c?.type === 'question') answer({ skip: true }); else setI(at + 1) }
       else if (e.key === 'o') open()
       else if (/^[1-9]$/.test(e.key) && c?.type === 'question' && c.d.options.some(o => o.n === e.key)) answer({ answer: e.key })
@@ -82,11 +92,11 @@ export function DecisionInbox({ decisions, steps, auto, onAnswer, onOpenSession,
               <button key={keyOf(x)} onClick={() => setI(n)}
                 className={`w-full text-left flex gap-3 px-4 py-2.5 border-b border-[#1A1C1F] ${n === at ? 'bg-[#1C1E22]' : 'hover:bg-[#151619]'}`}>
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] text-[#E6E7E9]">{x.type === 'question' ? x.d.title : x.s.title}</div>
-                  <div className="truncate text-[12px] text-[#9A9DA5]">{x.type === 'question' ? `${KIND[x.d.kind]}: ${x.d.question.split('\n').filter(Boolean).at(-1) ?? ''}` : `${x.s.stage}: ${x.s.detail}`}</div>
+                  <div className="truncate text-[13px] text-[#E6E7E9]">{x.type === 'step' ? x.s.title : x.d.title}</div>
+                  <div className="truncate text-[12px] text-[#9A9DA5]">{x.type === 'step' ? `${x.s.stage}: ${x.s.detail}` : x.type === 'check' ? `Supervisor answered: ${optLabel(x.d)}` : `${KIND[x.d.kind]}: ${x.d.question.split('\n').filter(Boolean).at(-1) ?? ''}`}</div>
                 </div>
                 <div className="shrink-0 flex flex-col items-end gap-1">
-                  <span className={`text-[11px] ${hi ? 'text-[#E5534B]' : 'text-[#E2B340]'}`}>{hi ? 'High impact' : x.type === 'step' ? x.s.label : 'Answer'}</span>
+                  <span className={`text-[11px] ${hi ? 'text-[#E5534B]' : x.type === 'check' ? 'text-[#8F98E8]' : 'text-[#E2B340]'}`}>{hi ? 'High impact' : x.type === 'step' ? x.s.label : x.type === 'check' ? 'Check' : 'Answer'}</span>
                   <span className="text-[11px] tabular-nums text-[#63666E]">{ago(sinceOf(x))}</span>
                 </div>
               </button>
@@ -116,14 +126,23 @@ export function DecisionInbox({ decisions, steps, auto, onAnswer, onOpenSession,
         ) : (
           <div className="max-w-[760px] px-8 py-6 space-y-5">
             <div className="flex items-center gap-3 text-[12px]">
-              <span className={risk(c) === 0 ? 'text-[#E5534B]' : 'text-[#E2B340]'}>{risk(c) === 0 ? 'High impact' : 'Needs your call'}</span>
-              <span className="text-[#9A9DA5]">{c.type === 'question' ? KIND[c.d.kind] : c.s.stage}</span>
-              <span className="text-[#63666E]">Blocked {ago(sinceOf(c))}</span>
+              <span className={risk(c) === 0 ? 'text-[#E5534B]' : c.type === 'check' ? 'text-[#8F98E8]' : 'text-[#E2B340]'}>{risk(c) === 0 ? 'High impact' : c.type === 'check' ? 'Spot check' : 'Needs your call'}</span>
+              <span className="text-[#9A9DA5]">{c.type === 'step' ? c.s.stage : KIND[c.d.kind]}</span>
+              <span className="text-[#63666E]">{c.type === 'check' ? `Answered ${ago(sinceOf(c))} ago` : `Blocked ${ago(sinceOf(c))}`}</span>
               <span className="ml-auto tabular-nums text-[#63666E]">{at + 1} of {cards.length}</span>
             </div>
-            <h2 className="text-[20px] font-medium leading-snug text-[#E6E7E9]">{c.type === 'question' ? c.d.title : c.s.title}</h2>
+            <h2 className="text-[20px] font-medium leading-snug text-[#E6E7E9]">{c.type === 'step' ? c.s.title : c.d.title}</h2>
 
-            {c.type === 'question' ? (
+            {c.type === 'check' ? (
+              <>
+                <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-[#151619] border border-[#25272C] p-3 text-[12px] leading-relaxed text-[#C9CBD0] font-mono">{c.d.question}</pre>
+                <div className="border-l-2 border-[#6E79D6] pl-3 text-[13px]">
+                  <div className="text-[#E6E7E9]">The supervisor answered: {optLabel(c.d)}</div>
+                  {c.d.advice?.why && <div className="text-[12px] text-[#9A9DA5] mt-0.5">{c.d.advice.why}</div>}
+                </div>
+                <p className="text-[12px] text-[#63666E]">It answered this on its own. Would you have answered the same? Your call counts toward its agreement rate.</p>
+              </>
+            ) : c.type === 'question' ? (
               <>
                 <pre className="max-h-64 overflow-y-auto whitespace-pre-wrap rounded-lg bg-[#151619] border border-[#25272C] p-3 text-[12px] leading-relaxed text-[#C9CBD0] font-mono">{c.d.question}</pre>
                 {c.d.options.length > 0 && (
@@ -158,12 +177,18 @@ export function DecisionInbox({ decisions, steps, auto, onAnswer, onOpenSession,
             )}
 
             <div className="flex items-center gap-2">
+              {c.type === 'check' ? (<>
+                <button onClick={() => audit('ok')} className="h-8 px-3 rounded-md bg-[#6E79D6] hover:bg-[#7C86E0] text-white text-[13px] font-medium active:scale-[0.98]">Looks right<span className={kbd}>↵</span></button>
+                <button onClick={() => audit('wrong')} className="h-8 px-3 rounded-md border border-[#E5534B]/50 text-[#F0A29D] hover:bg-[#E5534B]/10 text-[13px]">Wrong<span className={kbd}>W</span></button>
+                <button onClick={open} className="h-8 px-3 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[13px]">Open session<span className={kbd}>O</span></button>
+              </>) : (<>
               <button onClick={accept} disabled={c.type === 'question' && !text.trim() && !c.d.advice?.answer}
                 className="h-8 px-3 rounded-md bg-[#6E79D6] hover:bg-[#7C86E0] disabled:opacity-40 text-white text-[13px] font-medium active:scale-[0.98]">
                 {c.type === 'step' ? c.s.label : text.trim() ? 'Send answer' : 'Accept'}<span className={kbd}>↵</span>
               </button>
               <button onClick={() => c.type === 'question' ? answer({ skip: true }) : setI(at + 1)} className="h-8 px-3 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[13px]">Skip<span className={kbd}>S</span></button>
               <button onClick={open} className="h-8 px-3 rounded-md border border-[#25272C] hover:bg-[#1C1E22] text-[13px]">Open session<span className={kbd}>O</span></button>
+              </>)}
               <span className="ml-auto text-[11px] text-[#63666E]">J/K to move, 1-9 to pick, Esc to leave</span>
             </div>
           </div>

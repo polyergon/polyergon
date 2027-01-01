@@ -26,6 +26,9 @@ export interface Decision {
   delivered?: boolean
   at: number
   answeredAt?: number
+  agreed?: boolean // your answer matched the supervisor's recommendation
+  audit?: boolean // an auto-answer picked for you to check
+  audited?: boolean
 }
 
 const FILE = join(DATA_DIR, 'factory-decisions.json')
@@ -69,7 +72,7 @@ export function closeGone(liveId: string, keepKey: string | null, file = FILE) {
 }
 
 // The prompt for the supervisor. Past answers from you are the examples.
-export function advicePrompt(t: Task, d: Pick<Decision, 'kind' | 'question' | 'options'>, screen: string, past: Decision[]): string {
+export function advicePrompt(t: Task, d: Pick<Decision, 'kind' | 'question' | 'options'>, screen: string, past: Decision[], rules = ''): string {
   const examples = past.filter(x => x.status === 'answered' && x.answer).slice(-15)
     .map(x => `- Q: ${x.question.replace(/\s+/g, ' ').slice(0, 200)}\n  A (by the owner): ${x.answer!.slice(0, 200)}`).join('\n')
   return [
@@ -79,6 +82,7 @@ export function advicePrompt(t: Task, d: Pick<Decision, 'kind' | 'question' | 'o
     d.options.length ? `Options:\n${d.options.map(o => `${o.n}. ${o.label}`).join('\n')}` : '',
     `Recent terminal screen:\n${screen.slice(-3000)}`,
     examples ? `How the owner answered similar questions before:\n${examples}` : '',
+    rules.trim() ? `The owner's rules (follow these first):\n${rules.trim().slice(0, 3000)}` : '',
     'Rules:',
     '- ANSWER when the task, the screen or the owner\'s past answers make the choice clear and it is low risk: reading files, running tests or builds, editing code in the task\'s repo, picking the obvious technical option, continuing the agreed plan.',
     '- ESCALATE (with your recommendation) when it touches production, deletes data or branches, uses secrets, spends money, sends messages to people (Slack, email, PR comments to humans), merges, force-pushes, changes scope, or is a product/UX choice the task does not settle. Also escalate when unsure.',
@@ -98,9 +102,23 @@ export function parseAdvice(text: string): Advice | null {
   } catch { return null }
 }
 
-// Only a low-risk 'answer' is sent without you; a menu answer must be one of its options
-export function autoAnswer(a: Advice, d: Pick<Decision, 'options'>): string | null {
-  if (a.action !== 'answer' || a.risk !== 'low' || !a.answer.trim()) return null
+// Hard rule, checked before the model: these always come to you, whatever it says
+const MUST_ASK = /\b(merge|deploy|release|push|force|rebase|reset --hard|prod|production|secret|token|password|credential|api[_ -]?key|\.env\b|slack|email|send|post|comment|notify|delete|remove|rm -|drop|truncate|destroy|kubectl|terraform|helm|aws|gcloud|az |billing|payment|invoice|charge|sudo|chmod|curl|wget|ssh)/i
+export const mustAsk = (d: Pick<Decision, 'question' | 'options'>) => MUST_ASK.test(d.question + ' ' + d.options.map(o => o.label).join(' '))
+
+const norm = (x: string) => x.trim().toLowerCase().replace(/\s+/g, ' ')
+export const sameAnswer = (a: string, b: string) => norm(a) === norm(b)
+
+// How often the supervisor's recommendation matched your answer, per kind (shadow mode)
+export function agreement(list: Decision[]): Record<DecisionKind, { n: number; agreed: number }> {
+  const r = { permission: { n: 0, agreed: 0 }, plan: { n: 0, agreed: 0 }, question: { n: 0, agreed: 0 }, turn: { n: 0, agreed: 0 } }
+  for (const d of list) if (d.agreed !== undefined) { r[d.kind].n++; if (d.agreed) r[d.kind].agreed++ }
+  return r
+}
+
+// Only a low-risk 'answer' outside the hard rules is sent without you; a menu answer must be one of its options
+export function autoAnswer(a: Advice, d: Pick<Decision, 'options' | 'question'>): string | null {
+  if (a.action !== 'answer' || a.risk !== 'low' || !a.answer.trim() || mustAsk(d)) return null
   if (d.options.length) return d.options.some(o => o.n === a.answer.trim()) ? a.answer.trim() : null
   return a.answer.trim()
 }

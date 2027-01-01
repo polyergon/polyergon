@@ -21,8 +21,11 @@ export async function PUT(req: NextRequest) {
     slackChannel: d.slackChannel?.name ? { id: String(d.slackChannel.id ?? '').replace(/[^A-Z0-9]/gi, ''), name: String(d.slackChannel.name).replace(/^#/, '').slice(0, 80) } : null,
     postMergeChecks: String(d.postMergeChecks ?? '').slice(0, 2000),
     supervisor: d.supervisor !== false,
+    autoKinds: Array.isArray(d.autoKinds) ? d.autoKinds.filter((k: unknown) => ['permission', 'plan', 'question', 'turn'].includes(k as string)) : [],
+    rules: String(d.rules ?? '').slice(0, 3000),
+    paused: d.paused === true,
     maxWaiting: Math.min(100, Math.max(1, Math.round(Number(d.maxWaiting)) || 8)),
-    maxParallel: Math.min(50, Math.max(1, Math.round(Number(d.maxParallel)) || 10)),
+    maxParallel: Math.min(50, Math.max(1, Math.round(Number(d.maxParallel)) || 5)),
   }
   writeFactory(c)
   return NextResponse.json(c)

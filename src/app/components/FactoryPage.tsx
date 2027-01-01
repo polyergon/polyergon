@@ -10,7 +10,9 @@ import type { SlackChannel } from '@/lib/slackBridge'
 import { AutoPresets, AUTO_ROWS } from './AutomateDialog'
 import { SlackChannelPicker } from './SlackChannelPicker'
 import { DecisionInbox, type StepCard } from './DecisionInbox'
-import type { Decision } from '@/lib/factoryDecisions'
+import type { Decision, DecisionKind } from '@/lib/factoryDecisions'
+
+type Decisions = { open: Decision[]; auto: Decision[]; check?: Decision[]; stats?: Record<DecisionKind, { n: number; agreed: number }> }
 
 // Layout after Linear / GitHub Mission Control: a nav, dense one-line rows where
 // the words carry the state, and the full pipeline only in the detail panel.
@@ -52,7 +54,7 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
   pipelines: Pipeline[]
   demoTasks?: Task[] // /demo only
   initialPanel?: 'pipeline' | 'sources' | null // /demo only
-  demoDecisions?: { open: Decision[]; auto: Decision[] } // /demo only
+  demoDecisions?: Decisions // /demo only
   initialInbox?: boolean // /demo only
   initialSel?: string | null // /demo only
   onOpenSession: (liveId: string) => void
@@ -74,7 +76,7 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
   const [folded, setFolded] = useState<Set<string>>(new Set())
   const [panel, setPanel] = useState<'pipeline' | 'sources' | null>(initialPanel ?? null)
   const [cfg, setCfg] = useState<FactoryConfig | null>(null)
-  const [fetchedDec, setDec] = useState<{ open: Decision[]; auto: Decision[] }>({ open: [], auto: [] })
+  const [fetchedDec, setDec] = useState<Decisions>({ open: [], auto: [] })
   const dec = demoDecisions ?? fetchedDec
   const composer = useRef<HTMLInputElement>(null)
   const loadDec = useCallback(() => { if (demoDecisions) return; fetch('/api/factory/decisions').then(r => r.json()).then(setDec).catch(() => {}) }, [demoDecisions])
@@ -107,7 +109,7 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
     const a = action(w)
     return a ? [{ id: w.id, title: w.title, stage: w.current.label, detail: w.current.detail, since: w.updatedAt, label: a[0], act: a[1], open: w.liveId ? () => onOpenSession(w.liveId!) : undefined }] : []
   })
-  const toDecide = dec.open.filter(d => d.status === 'open').length + stepCards.length
+  const toDecide = dec.open.filter(d => d.status === 'open').length + stepCards.length + (dec.check?.length ?? 0)
   const epics = Array.from(new Set(items.map(w => w.epic).filter(Boolean))) as string[]
   const groupOf = (w: WorkItem) => w.epic ?? w.project
 
@@ -131,6 +133,12 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
     window.addEventListener('keydown', on)
     return () => window.removeEventListener('keydown', on)
   }, [view])
+
+  async function setPaused(paused: boolean) {
+    if (!cfg) return
+    await fetch('/api/factory', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ defaults: { ...cfg.defaults, paused } }) })
+    loadCfg()
+  }
 
   async function start() {
     const title = goal.trim()
@@ -215,6 +223,11 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
           )
         })}
         <div className="mt-auto pt-3 border-t border-[#1C1E22] space-y-0.5">
+          {cfg && <button onClick={() => setPaused(!cfg.defaults.paused)} title="Stops new builds, Slack intake and answers on its own. Running agents keep going; your answers still get through."
+            className={`w-full flex items-center gap-2 h-8 px-2 mb-1 rounded-md text-[13px] border ${cfg.defaults.paused ? 'border-[#E5534B]/50 bg-[#E5534B]/10 text-[#F0A29D]' : 'border-[#25272C] text-[#C9CBD0] hover:bg-[#151619]'}`}>
+            <span className={`w-2 h-2 rounded-sm ${cfg.defaults.paused ? 'bg-[#E5534B]' : 'bg-[#4CB782]'}`} />
+            {cfg.defaults.paused ? 'Paused. Resume' : 'Running. Pause all'}
+          </button>}
           <button onClick={() => setPanel('pipeline')} className="w-full text-left px-2 py-1.5 rounded-md hover:bg-[#151619]">
             <div className="text-[#E6E7E9]">Default pipeline</div>
             {cfg && <div className="text-[11px] text-[#63666E]">{AUTO_ROWS.filter(([k]) => cfg.defaults.auto[k]).length} of {AUTO_ROWS.length} steps automatic{cfg.defaults.supervisor ? ', supervisor on' : ''}</div>}
@@ -228,7 +241,7 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
 
       <main className="flex-1 min-w-0 flex flex-col">
         {view === 'inbox' ? (
-          <DecisionInbox decisions={dec.open} steps={stepCards} auto={dec.auto} demo={!!demoDecisions} onClose={() => setView('active')}
+          <DecisionInbox decisions={dec.open} steps={stepCards} auto={dec.auto} check={dec.check ?? []} demo={!!demoDecisions} onClose={() => setView('active')}
             onOpenSession={id => onOpenSession(id)}
             onAnswer={async (id, body) => { await fetch('/api/factory/decisions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id, ...body }) }); loadDec() }} />
         ) : (
@@ -258,6 +271,7 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
                   )
                 })}
                 {view !== 'active' && <span className="text-[#9A9DA5]">{view === 'queue' ? `${visible.length} waiting for a free build slot` : `${done.filter(w => w.updatedAt > week).length} shipped this week`}</span>}
+                {cfg?.defaults.paused && <span className="text-[#E5534B]">Paused: nothing new starts</span>}
                 {limitAt < Infinity && <span className="text-[#E2B340]">Usage limit: resumes {new Date(limitAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>}
                 <input value={q} onChange={e => setQ(e.target.value)} placeholder="Filter" aria-label="Filter"
                   className="ml-auto w-44 h-7 px-2 rounded-md bg-[#151619] border border-[#25272C] focus:border-[#6E79D6] outline-none placeholder-[#63666E]" />
@@ -316,7 +330,7 @@ export function FactoryPage({ orgId, folders, liveSessions, pipelines, demoTasks
               <span className="text-[15px] font-medium">{panel === 'pipeline' ? 'Default pipeline' : 'Sources'}</span>
               <button onClick={() => setPanel(null)} aria-label="Close" className="ml-auto text-[#9A9DA5] hover:text-[#E6E7E9]">✕</button>
             </div>
-            <FactorySettings panel={panel} cfg={cfg} reload={loadCfg} folders={folders} orgId={orgId} />
+            <FactorySettings panel={panel} cfg={cfg} stats={dec.stats} reload={loadCfg} folders={folders} orgId={orgId} />
           </aside>
         </div>
       )}
@@ -386,7 +400,9 @@ function Detail({ w, act, primary, ghost, onClose, onOpenSession, onAutomate }: 
 }
 
 // Default pipeline + where work comes from (shown in the side drawer)
-function FactorySettings({ panel, cfg, reload: load, folders, orgId }: { panel: 'pipeline' | 'sources'; cfg: FactoryConfig | null; reload: () => void; folders: string[]; orgId: string }) {
+const KINDS: [DecisionKind, string][] = [['permission', 'Permission prompts'], ['question', 'Questions'], ['plan', 'Plan approvals'], ['turn', 'Agent waiting after a turn']]
+
+function FactorySettings({ panel, cfg, stats, reload: load, folders, orgId }: { panel: 'pipeline' | 'sources'; cfg: FactoryConfig | null; stats?: Decisions['stats']; reload: () => void; folders: string[]; orgId: string }) {
   const [draft, setDraft] = useState<FactoryConfig['defaults'] | null>(null)
   const [chText, setChText] = useState(''), [ch, setCh] = useState<SlackChannel | null>(null)
   const [srcCwd, setSrcCwd] = useState(folders[0] ?? ''), [srcEpic, setSrcEpic] = useState('')
@@ -443,9 +459,31 @@ function FactorySettings({ panel, cfg, reload: load, folders, orgId }: { panel: 
         </div>
       </AutoPresets>
       <div className="space-y-3 border-t border-[#25272C] pt-4">
-        <label className="flex items-center gap-2 text-[13px] text-[#C9CBD0]" title="A separate agent answers low-risk questions. Production, deletes, secrets, messages to people, merges and product choices always come to you">
-          <input type="checkbox" className="accent-[#6E79D6]" checked={d.supervisor} onChange={e => setDraft({ ...d, supervisor: e.target.checked })} /> Supervisor answers safe questions for me
+        <label className="flex items-center gap-2 text-[13px] text-[#C9CBD0]">
+          <input type="checkbox" className="accent-[#6E79D6]" checked={d.supervisor} onChange={e => setDraft({ ...d, supervisor: e.target.checked })} /> Supervisor recommends an answer on every card
         </label>
+        {d.supervisor && (
+          <div className="ml-6 space-y-2">
+            <div className="text-[12px] text-[#9A9DA5]">It only recommends until you let it answer a kind on its own. Turn a kind on once it agrees with you most of the time. Merges, pushes, deploys, prod, secrets, deletes and messages always come to you.</div>
+            {KINDS.map(([k, label]) => {
+              const st = stats?.[k]
+              const pct = st?.n ? Math.round(100 * st.agreed / st.n) : null
+              return (
+                <label key={k} className="flex items-center gap-2 text-[13px] text-[#C9CBD0]">
+                  <input type="checkbox" className="accent-[#6E79D6]" checked={d.autoKinds.includes(k)}
+                    onChange={e => setDraft({ ...d, autoKinds: e.target.checked ? [...d.autoKinds, k] : d.autoKinds.filter(x => x !== k) })} />
+                  {label}
+                  <span className={`ml-auto text-[12px] tabular-nums ${pct === null ? 'text-[#63666E]' : pct >= 90 && st!.n >= 20 ? 'text-[#4CB782]' : 'text-[#9A9DA5]'}`}>
+                    {pct === null ? 'No answers yet' : `Agreed ${st!.agreed} of ${st!.n} (${pct}%)`}
+                  </span>
+                </label>
+              )
+            })}
+            <textarea value={d.rules} onChange={e => setDraft({ ...d, rules: e.target.value })} rows={3} aria-label="Your rules for the supervisor"
+              placeholder="Your rules for the supervisor, e.g. Never approve changes to the billing module. Prefer small PRs."
+              className={`${input} h-auto py-2 w-full`} />
+          </div>
+        )}
         <div className={rowCls}><span>Post PRs for review in</span><SlackChannelPicker value={d.slackChannel ? `#${d.slackChannel.name}` : ''} onChange={(v, c) => setDraft({ ...d, slackChannel: v.replace(/^#/, '').trim() ? { id: c?.id ?? '', name: v.replace(/^#/, '').trim() } : null })} className={`${input} w-48`} /></div>
         <label className={rowCls} title="More at once uses more memory and reaches the usage limit sooner"><span>Build at most, at once</span><input type="number" min={1} max={50} value={d.maxParallel} onChange={e => setDraft({ ...d, maxParallel: Number(e.target.value) })} className={num} /></label>
         <label className={rowCls} title="New work waits while this many items wait on you"><span>Pause new work when this many wait on me</span><input type="number" min={1} max={100} value={d.maxWaiting} onChange={e => setDraft({ ...d, maxWaiting: Number(e.target.value) })} className={num} /></label>

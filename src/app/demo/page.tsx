@@ -159,7 +159,7 @@ function FactoryScene() {
   )
 }
 
-const DEMO_DECISIONS: { open: Decision[]; auto: Decision[] } = (() => {
+const DEMO_DECISIONS: { open: Decision[]; auto: Decision[]; check: Decision[]; stats: Record<'permission' | 'plan' | 'question' | 'turn', { n: number; agreed: number }> } = (() => {
   const at = Date.now()
   const base = { key: '', taskId: '', liveId: 'demo', status: 'open' as const }
   return {
@@ -182,6 +182,12 @@ const DEMO_DECISIONS: { open: Decision[]; auto: Decision[] } = (() => {
         question: 'Bash command\n\n  npm test -- search\n\nDo you want to proceed?', options: [{ n: '1', label: 'Yes' }, { n: '2', label: 'No' }],
         advice: { action: 'answer', answer: '1', risk: 'low', why: 'Runs the local test suite. No side effects.' } },
     ] as Decision[],
+    check: [
+      { ...base, id: 'c1', status: 'auto', audit: true, title: 'Fix currency rounding in the CSV export', kind: 'question', at: at - 12 * 60000, answeredAt: at - 11 * 60000, answer: '1',
+        question: 'Round with banker\'s rounding or half-up?', options: [{ n: '1', label: 'Half-up (matches the invoice page)' }, { n: '2', label: "Banker's rounding" }],
+        advice: { action: 'answer', answer: '1', risk: 'low', why: 'The invoice page already rounds half-up; the export should match it.' } },
+    ] as Decision[],
+    stats: { permission: { n: 23, agreed: 22 }, question: { n: 9, agreed: 6 }, plan: { n: 4, agreed: 3 }, turn: { n: 0, agreed: 0 } },
   }
 })()
 

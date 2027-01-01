@@ -19,7 +19,10 @@ export interface FactoryDefaults {
   slackChannel: SlackChannel | null // where each PR is posted for review
   postMergeChecks: string
   maxParallel: number // builds at once; the rest wait in the queue
-  supervisor: boolean // an agent answers safe questions for you; the rest go to your inbox
+  supervisor: boolean // an agent recommends an answer on every card
+  autoKinds: DecisionKind[] // kinds it may answer on its own; empty = shadow mode (recommend only)
+  rules: string // your written rules for the supervisor
+  paused: boolean // stop switch: no new work, no Slack intake, no answers on its own
   maxWaiting: number // attention cap: no new work starts while this many items wait on you
 }
 
@@ -40,7 +43,7 @@ export interface FactorySource {
 
 export interface FactoryConfig { defaults: FactoryDefaults; sources: FactorySource[] }
 
-export const DEFAULT_FACTORY: FactoryDefaults = { auto: { ...DEFAULT_AUTO }, maxRounds: 3, slackChannel: null, postMergeChecks: '', maxParallel: 10, supervisor: true, maxWaiting: 8 }
+export const DEFAULT_FACTORY: FactoryDefaults = { auto: { ...DEFAULT_AUTO }, maxRounds: 3, slackChannel: null, postMergeChecks: '', maxParallel: 5, supervisor: true, autoKinds: [], rules: '', paused: false, maxWaiting: 8 }
 const FILE = join(DATA_DIR, 'factory.json')
 
 export function readFactory(file = FILE): FactoryConfig {
@@ -122,16 +125,16 @@ class FactoryEngine {
   tick() {
     const { defaults, sources } = readFactory()
     // Two caps: build slots, and your attention (new work would only add cards you can't get to)
-    let free = this.waitingOnYou() >= defaults.maxWaiting ? 0 : defaults.maxParallel - this.busyCount()
+    let free = defaults.paused || this.waitingOnYou() >= defaults.maxWaiting ? 0 : defaults.maxParallel - this.busyCount()
     for (const t of queueOf(listTasks())) {
-      if (!t.now && free <= 0) break
+      if ((!t.now || defaults.paused) && free <= 0) break
       free--
       const err = this.launch(t, defaults)
       updateTask(t.id, err ? { queued: false, error: err } : { queued: false, error: undefined })
     }
     this.supervise(defaults)
     for (const s of sources) {
-      if (s.status !== 'running' || this.busy.has(s.id) || Date.now() - s.lastRunAt < s.intervalMin * 60_000) continue
+      if (defaults.paused || s.status !== 'running' || this.busy.has(s.id) || Date.now() - s.lastRunAt < s.intervalMin * 60_000) continue
       this.busy.add(s.id)
       // First look: only what was posted after the source was added
       const since = new Date(Math.max(s.lastRunAt, s.startedAt) - 60_000).toISOString()
@@ -159,13 +162,16 @@ class FactoryEngine {
       if (this.advising >= 3) continue
       const d = openDecision(t, t.liveId!, w.kind, w.question, w.options)
       if (!d) continue
+      if (!defaults.supervisor) { updateDecision(d.id, { status: 'open' }); continue }
       this.advising++
-      this.advise(advicePrompt(t, d, w.screen, all), t.orgId)
+      this.advise(advicePrompt(t, d, w.screen, all, defaults.rules), t.orgId)
         .then(text => {
           const a = parseAdvice(text)
-          const auto = a && defaults.supervisor ? autoAnswer(a, d) : null
+          // Shadow mode unless you turned on this kind; re-read so the stop switch wins mid-call
+          const now = readFactory().defaults
+          const auto = a && now.supervisor && !now.paused && now.autoKinds.includes(d.kind) ? autoAnswer(a, d) : null
           if (a?.action === 'none' && d.kind === 'turn') updateDecision(d.id, { status: 'gone', advice: a })
-          else if (auto) { this.reply(d.liveId, auto, d.options.length > 0); updateDecision(d.id, { status: 'auto', advice: a!, answer: auto, delivered: true, answeredAt: Date.now() }) }
+          else if (auto) { this.reply(d.liveId, auto, d.options.length > 0); updateDecision(d.id, { status: 'auto', advice: a!, answer: auto, delivered: true, answeredAt: Date.now(), audit: Math.random() < 0.2 }) }
           else updateDecision(d.id, { status: 'open', ...(a ? { advice: a } : {}) })
         })
         .catch(() => updateDecision(d.id, { status: 'open' }))
