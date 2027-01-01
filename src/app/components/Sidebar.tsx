@@ -44,7 +44,7 @@ export type SidebarTab = 'live' | 'history' | 'prs' | 'notes' | 'meetings' | 'us
 // Tabs that show a list in the sidebar column; the others are full pages
 export const LIST_TABS: SidebarTab[] = ['live', 'history', 'prs', 'usage']
 // Board, Agents and Settings take the whole page, so the list column steps aside.
-const FULL_PAGE = ['board', 'agents', 'settings']
+const FULL_PAGE = ['board', 'agents', 'settings', 'factory']
 export const listVisible = (tab: SidebarTab, viewMode: string) =>
   LIST_TABS.includes(tab) && !FULL_PAGE.includes(viewMode)
 
@@ -92,6 +92,7 @@ interface Props {
   onOpenSkills: (name: string | null) => void
   onOpenSettings: () => void
   onOpenBoard: () => void
+  onOpenFactory?: () => void
   onOpenAgents: () => void
   onOpenSlack?: () => void // undefined = Slack not set up for this org: tab hidden
   onOpenAutomations: () => void
@@ -569,7 +570,7 @@ function FolderIcon({ open }: { open: boolean }) {
   )
 }
 
-export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId, onSwitchOrg, historySessions, historyLoading, activeSessionId, selectedHistoryId, sessionNameOverrides, onAttachLive, onKillLive, onDeleteLive, onRemoveWorktree, onReview, onResumeLive, onResumeAll, onCompact, onSetRemote, onNewSession, onSelectHistory, onDeleteSession, inbox, inboxLoading, inboxRefreshing, onRefreshInbox, onOpenPrDashboard, meetings, selectedMeetingId, onSelectMeeting, onRecordMeeting, onOpenMeetingLibrary, pipelines, onOrgsChanged, onRenameLive, notes, setNotes, onOpenNotes, onOpenSkills, onOpenSlack, onOpenSettings, onOpenBoard, onOpenAgents, onOpenAutomations, onHome, selectedNoteId, selectedSkill, skillsVersion, onAutomate, usage, onOpenUsage }: Props) {
+export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId, onSwitchOrg, historySessions, historyLoading, activeSessionId, selectedHistoryId, sessionNameOverrides, onAttachLive, onKillLive, onDeleteLive, onRemoveWorktree, onReview, onResumeLive, onResumeAll, onCompact, onSetRemote, onNewSession, onSelectHistory, onDeleteSession, inbox, inboxLoading, inboxRefreshing, onRefreshInbox, onOpenPrDashboard, meetings, selectedMeetingId, onSelectMeeting, onRecordMeeting, onOpenMeetingLibrary, pipelines, onOrgsChanged, onRenameLive, notes, setNotes, onOpenNotes, onOpenSkills, onOpenSlack, onOpenSettings, onOpenBoard, onOpenFactory, onOpenAgents, onOpenAutomations, onHome, selectedNoteId, selectedSkill, skillsVersion, onAutomate, usage, onOpenUsage }: Props) {
   // Search text is remembered per org, so switching orgs and back restores
   // whatever you'd typed in each
   const [searchByOrg, setSearchByOrg] = useState<Record<string, string>>({})
@@ -888,6 +889,7 @@ export function Sidebar({ tab, onTab, viewMode, liveSessions, orgs, activeOrgId,
     { id: 'history', label: 'History', onClick: () => { setTab('history'); if (fullPage) onHome() } },
     { id: 'prs', label: 'Pull requests', badge: actionablePrCount, badgeTone: 'red', onClick: () => { setTab('prs'); if (fullPage) onHome() } },
     { id: 'agents', label: 'Agents · decisions', badge: orgLive.filter(s => s.status === 'waiting').length, onClick: onOpenAgents },
+    ...(onOpenFactory ? [{ id: 'factory', label: 'Factory', badge: pipelines.filter(p => p.phase === 'needs-you' || p.prs.some(t => t.suggestion || t.state === 'needs-you')).length, onClick: onOpenFactory }] : []),
     { id: 'board', label: 'Task board', onClick: onOpenBoard },
     { id: 'automations', label: 'Automations', badge: pipelines.filter(isRunning).length, badgeTone: 'gray', onClick: () => { setTab('automations'); onOpenAutomations() } },
     { id: 'meetings', label: 'Meetings', dot: recordingCount > 0, onClick: () => { setTab('meetings'); onOpenMeetingLibrary() } },

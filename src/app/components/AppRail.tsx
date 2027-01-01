@@ -7,6 +7,7 @@ const ICONS: Record<string, string> = {
   prs: 'M6 3v12M18 9v12M6 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM18 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM6 15c0-4 12-2 12-6',
   agents: 'M3 13h5l2 3h4l2-3h5M5 5h14l2 8v6H3v-6z',
   board: 'M4 4h5v16H4zM10 4h5v10h-5zM16 4h4v7h-4z',
+  factory: 'M3 21V10l6 4V10l6 4V6h6v15zM7 17h2M12 17h2M17 17h2',
   automations: 'M13 2 4 14h7l-1 8 9-12h-7z',
   meetings: 'M9 6a3 3 0 0 1 6 0v5a3 3 0 0 1-6 0zM5 11a7 7 0 0 0 14 0M12 18v3',
   notes: 'M5 4h11l3 3v13H5zM9 10h6M9 14h6',

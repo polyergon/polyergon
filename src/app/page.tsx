@@ -22,6 +22,7 @@ import '@/hooks/useInstallPrompt' // start listening for Chrome's install offer 
 import { PipelinePage } from './components/PipelinePage'
 import { DiffPage } from './components/DiffPage'
 import { TaskBoard } from './components/TaskBoard'
+import { FactoryPage } from './components/FactoryPage'
 import { AgentsView } from './components/AgentsView'
 import { useSlackWatchers } from '@/hooks/useSlackWatchers'
 import type { SlackWatcher } from '@/lib/slackWatchers'
@@ -48,7 +49,7 @@ const MIN_SIDEBAR = 160
 const MAX_SIDEBAR = 600
 const DEFAULT_SIDEBAR = 288 // w-72
 
-type View = { mode: 'empty' } | { mode: 'live' } | { mode: 'meeting'; meetingId: string } | { mode: 'prdash' } | { mode: 'usagedash' } | { mode: 'meetinglib' } | { mode: 'skills'; name: string | null } | { mode: 'notes'; id: string | null } | { mode: 'slack' } | { mode: 'automations' } | { mode: 'settings' } | { mode: 'pipeline'; liveId: string } | { mode: 'diff'; liveId: string } | { mode: 'board' } | { mode: 'agents' }
+type View = { mode: 'empty' } | { mode: 'live' } | { mode: 'meeting'; meetingId: string } | { mode: 'prdash' } | { mode: 'usagedash' } | { mode: 'meetinglib' } | { mode: 'skills'; name: string | null } | { mode: 'notes'; id: string | null } | { mode: 'slack' } | { mode: 'automations' } | { mode: 'settings' } | { mode: 'pipeline'; liveId: string } | { mode: 'diff'; liveId: string } | { mode: 'board' } | { mode: 'agents' } | { mode: 'factory' }
 
 export default function Home() {
   const { sessions, loading, deleteSession, refresh: refreshSessions } = useSessions()
@@ -134,6 +135,7 @@ export default function Home() {
   // the Sidebar loads persisted names from localStorage itself. Do NOT seed
   // this from localStorage — feeding the whole saved map back through here
   // races the Sidebar's own load and clobbers live renames.
+  const boardFolders = Array.from(new Set([...sessions.map(s => s.cwd).filter(Boolean) as string[], ...customPaths])).filter(p => !/\/General(\/[^/]+)?$|\/\.(claude-session-manager|polyergon[^/]*)(\/|$)|^\/private\/(tmp|var\/folders)\//.test(p)).sort((a, b) => (a.split('/').at(-1) ?? a).localeCompare(b.split('/').at(-1) ?? b))
   const setAutomateFor = (liveId: string | null) => liveId && setView({ mode: 'pipeline', liveId })
   const [hideNotifyBanner, setHideNotifyBanner] = useState(false)
   const [sessionNameOverrides, setSessionNameOverrides] = useState<Record<string, string>>({})
@@ -384,6 +386,7 @@ export default function Home() {
       { id: 'recordings', group: 'Actions', label: 'Open recordings', run: () => setView({ mode: 'meetinglib' }) },
       { id: 'notes', group: 'Actions', label: 'Open notes', run: () => setView({ mode: 'notes', id: null }) },
       { id: 'settings', group: 'Actions', label: 'Open settings', run: () => setView({ mode: 'settings' }) },
+      { id: 'factory', group: 'Actions', label: 'Open the Factory', run: () => setView({ mode: 'factory' }) },
       { id: 'board', group: 'Actions', label: 'Open task board', run: () => setView({ mode: 'board' }) },
       { id: 'agents', group: 'Actions', label: 'Open agents and decisions', run: () => setView({ mode: 'agents' }) },
       { id: 'skills', group: 'Actions', label: 'Open skills', run: () => setView({ mode: 'skills', name: null }) },
@@ -451,6 +454,7 @@ export default function Home() {
           onOpenSkills={name => setView({ mode: 'skills', name })}
           onOpenSettings={() => setView({ mode: 'settings' })}
           onOpenBoard={() => setView({ mode: 'board' })}
+          onOpenFactory={() => setView({ mode: 'factory' })}
           onOpenAgents={() => setView({ mode: 'agents' })}
           onOpenSlack={slackOn ? () => setView({ mode: 'slack' }) : undefined}
           onOpenAutomations={() => setView({ mode: 'automations' })}
@@ -571,10 +575,23 @@ export default function Home() {
             onOpen={id => { handleAttachLive(id) }} onReply={sendToLive} />
         )}
 
+        {view.mode === 'factory' && (
+          <FactoryPage
+            orgId={activeOrgId}
+            folders={boardFolders}
+            liveSessions={liveSessions}
+            pipelines={pipelines}
+            onStart={t => { pendingNameRef.current = t.title.slice(0, 60); createSession(t.cwd, t.orgId, t.title.slice(0, 60), undefined, undefined, t.details ? `${t.title}\n\n${t.details}` : t.title, t.worktree, t.id) }}
+            onOpenSession={handleAttachLive}
+            onReview={id => setView({ mode: 'diff', liveId: id })}
+            onAutomate={id => setView({ mode: 'pipeline', liveId: id })}
+            onAct={(pid, lid, prUrl) => actPipeline(pid, lid, prUrl)}
+          />
+        )}
         {view.mode === 'board' && (
           <TaskBoard
             orgId={activeOrgId}
-            folders={Array.from(new Set([...sessions.map(s => s.cwd).filter(Boolean) as string[], ...customPaths])).filter(p => !/\/General(\/[^/]+)?$|\/\.(claude-session-manager|polyergon[^/]*)(\/|$)|^\/private\/(tmp|var\/folders)\//.test(p)).sort((a, b) => (a.split('/').at(-1) ?? a).localeCompare(b.split('/').at(-1) ?? b))}
+            folders={boardFolders}
             liveSessions={liveSessions}
             pipelines={pipelines}
             onStart={t => { pendingNameRef.current = t.title.slice(0, 60); createSession(t.cwd, t.orgId, t.title.slice(0, 60), undefined, undefined, t.details ? `${t.title}\n\n${t.details}` : t.title, t.worktree, t.id) }}

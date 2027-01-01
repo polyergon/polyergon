@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react'
 import { notFound } from 'next/navigation'
 import { PipelinePage } from '../components/PipelinePage'
 import { TaskBoard } from '../components/TaskBoard'
+import { FactoryPage } from '../components/FactoryPage'
 import { Sidebar } from '../components/Sidebar'
 import { NewSessionDialog } from '../components/NewSessionDialog'
 import { AgentsView } from '../components/AgentsView'
@@ -58,7 +59,7 @@ const session = (id: string, status: LiveSessionInfo['status'], branch: string):
   ({ id, cwd: REPO, gitRoot: REPO, status, claudeSessionId: null, createdAt: m(30), prUrl: null, orgId: 'default', worktree: { branch, repo: REPO } })
 const shipIt = (id: string, liveId: string, prs: PrTrack[], phase: Pipeline['phase'] = 'tracking'): Pipeline =>
   ({ id, liveId, template: 'ship-it', config: { slackChannel: { id: 'C0', name: 'ledger-reviews' }, maxRounds: 3 }, phase, prs, workingOn: null, actedAt: m(5), log: [], createdAt: m(60), updatedAt: m(1) })
-const pr = (n: number, title: string, state: PrTrack['state'], checks: 'pending' | 'passing', approved: boolean, slack: boolean): PrTrack => ({
+const pr = (n: number, title: string, state: PrTrack['state'], checks: 'pending' | 'passing' | 'failing', approved: boolean, slack: boolean): PrTrack => ({
   url: `https://github.com/tidewater/ledger/pull/${n}`, state, seenFeedback: 0, reviewRounds: 0, ciFixes: 0,
   suggestion: state === 'ready' ? { kind: 'merge', text: '', at: m(0) } : null,
   view: { number: n, title, state: 'OPEN', isDraft: false, reviewDecision: approved ? 'APPROVED' : null, checks, requested: [],
@@ -87,6 +88,45 @@ function boardAt(step: number) {
     ...(step >= 3 ? [shipIt('ph', 'hero', [pr(486, HERO, step >= 5 ? 'ready' : 'in-review', step >= 4 ? 'passing' : 'pending', step >= 5, step >= 4)])] : []),
   ]
   return { tasks, sessions, pipelines }
+}
+
+// /demo?scene=factory: work in every stage across two repos
+const API = '/home/dev/tidewater/api'
+function FactoryScene() {
+  const noop = () => {}
+  const withPr = (p: PrTrack, x: Partial<PrTrack> = {}, v: Partial<NonNullable<PrTrack['view']>> = {}): PrTrack => ({ ...p, ...x, view: { ...p.view!, ...v } })
+  const tasks: Task[] = [
+    task('f1', 'Retry failed invoice webhooks with exponential backoff', 180, { liveId: 'a1' }),
+    task('f2', 'Add idempotency keys to the payouts API', 240, { liveId: 'a2' }),
+    task('f3', 'Fix currency rounding in the CSV export', 35, { liveId: 'a3' }),
+    task('f4', 'Rate-limit the public export endpoint', 50, { liveId: 'a4' }),
+    task('f5', 'Show refund status on the invoice page', 8, { liveId: 'a5' }),
+    task('f6', 'Move session tokens to HttpOnly cookies', 120, { liveId: 'b1', cwd: API }),
+    task('f7', 'Paginate the audit log endpoint', 95, { liveId: 'b2', cwd: API }),
+    task('f8', 'Add OpenTelemetry traces to the job runner', 3, { cwd: API }),
+    task('f9', 'Upgrade the test runner to Node 22', 600, { liveId: 'a9', done: true, doneAt: m(300) }),
+    task('f10', 'Remove the legacy v1 export route', 900, { liveId: 'b9', cwd: API, done: true, doneAt: m(500) }),
+  ]
+  const sessions: LiveSessionInfo[] = [
+    session('a1', 'idle', 'webhook-retries'), session('a2', 'idle', 'payout-idempotency'), session('a3', 'thinking', 'csv-rounding'),
+    session('a4', 'idle', 'export-rate-limit'), session('a5', 'waiting', 'refund-status'),
+    { ...session('b1', 'idle', 'httponly-cookies'), cwd: API, gitRoot: API }, { ...session('b2', 'thinking', 'audit-pagination'), cwd: API, gitRoot: API },
+  ]
+  const slow = (x: PrTrack) => ({ ...x, url: x.url.replace('ledger', 'api') })
+  const pipelines: Pipeline[] = [
+    { ...shipIt('q1', 'a1', [withPr(pr(486, 'Retry failed invoice webhooks with exponential backoff', 'ready', 'passing', true, true))]),
+      log: [{ t: m(170), text: 'Watching the session' }, { t: m(120), text: 'Opened tidewater/ledger#486' }, { t: m(110), text: 'Posted to #ledger-reviews' }, { t: m(60), text: 'Automatic: fix review comments on tidewater/ledger#486' }, { t: m(40), text: 'CI passing' }, { t: m(6), text: 'Approved by mira-osei: ready to merge' }] },
+    shipIt('q2', 'a2', [withPr(pr(479, 'Add idempotency keys to the payouts API', 'in-review', 'failing', false, true))]),
+    { ...shipIt('q4', 'a4', [], 'waiting-for-session'), suggestion: { kind: 'open-pr', text: '', at: m(2) } },
+    shipIt('q6', 'b1', [slow(withPr(pr(212, 'Move session tokens to HttpOnly cookies', 'in-review', 'passing', false, true), {}, { requested: ['dan-k'] }))]),
+    shipIt('q7', 'b2', [], 'waiting-for-session'),
+  ]
+  return (
+    <div className="fixed inset-0">
+      <FactoryPage orgId="all" folders={[REPO, API]} liveSessions={sessions} pipelines={pipelines} demoTasks={tasks}
+        onStart={noop} onOpenSession={noop} onReview={noop} onAutomate={noop} onAct={noop} />
+    </div>
+  )
 }
 
 function BoardScene() {
@@ -242,6 +282,7 @@ export default function Demo() {
   useEffect(() => { setScene(new URLSearchParams(location.search).get('scene') ?? 'pipeline') }, [])
   if (process.env.NEXT_PUBLIC_POLYERGON_ENV !== 'dev') notFound()
   if (scene === 'board') return <BoardScene />
+  if (scene === 'factory') return <FactoryScene />
   if (scene === 'agents') return <AgentsScene />
   if (scene === 'sessions') return <SessionsScene dialog={new URLSearchParams(location.search).get('dialog') === '1'} />
   if (!scene) return null

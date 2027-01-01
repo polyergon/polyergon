@@ -1,0 +1,63 @@
+import { stagesOf, workItems, currentOf } from '../factoryView'
+import type { Task } from '../taskStore'
+import type { Pipeline, PrTrack } from '../pipelines'
+
+const task = (x: Partial<Task> = {}): Task => ({ id: 't', title: 'T', details: '', cwd: '/r/app', worktree: true, ship: true, orgId: 'default', liveId: 's', done: false, createdAt: 1, ...x })
+const pr = (x: Partial<PrTrack> = {}, v: Partial<NonNullable<PrTrack['view']>> = {}): PrTrack => ({
+  url: 'https://github.com/o/r/pull/7', state: 'in-review', seenFeedback: 0, reviewRounds: 0, ciFixes: 0, ...x,
+  view: { number: 7, title: 'P', state: 'OPEN', isDraft: false, reviewDecision: null, checks: 'pending', requested: [], reviews: [], fetchedAt: 1, ...v },
+})
+const pipe = (prs: PrTrack[], x: Partial<Pipeline> = {}): Pipeline => ({ id: 'p', liveId: 's', template: 'ship-it', config: { slackChannel: null, maxRounds: 3 }, phase: 'tracking', prs, workingOn: null, actedAt: 0, log: [], createdAt: 1, updatedAt: 2, ...x })
+const state = (stages: ReturnType<typeof stagesOf>) => Object.fromEntries(stages.map(s => [s.id, s.state]))
+
+test('not started task waits at build', () => {
+  const s = stagesOf(task({ liveId: null }), undefined, null)
+  expect(currentOf(s).id).toBe('build')
+  expect(state(s).build).toBe('todo')
+})
+
+test('agent question needs you at build', () => {
+  expect(currentOf(stagesOf(task(), { id: 's', status: 'waiting' }, null))).toMatchObject({ id: 'build', state: 'needs-you' })
+})
+
+test('failing CI is the current stage while review waits', () => {
+  const s = stagesOf(task(), { id: 's', status: 'idle' }, pipe([pr({}, { checks: 'failing' })]))
+  expect(state(s)).toMatchObject({ build: 'done', pr: 'done', review: 'active', ci: 'failed', merge: 'todo', verify: 'skipped' })
+  expect(currentOf(s).id).toBe('ci')
+})
+
+test('ready PR asks you to merge', () => {
+  const s = stagesOf(task(), { id: 's', status: 'idle' }, pipe([pr({ state: 'ready' }, { checks: 'passing', reviewDecision: 'APPROVED' })]))
+  expect(currentOf(s)).toMatchObject({ id: 'merge', state: 'needs-you' })
+})
+
+test('the least advanced PR decides', () => {
+  const merged = pr({ url: 'u1', state: 'done' }, { state: 'MERGED', checks: 'passing' })
+  const open = pr({ url: 'u2' }, { checks: 'pending' })
+  expect(state(stagesOf(task(), { id: 's', status: 'idle' }, pipe([merged, open]))).merge).toBe('todo')
+})
+
+test('plain chat task skips shipping stages', () => {
+  const s = stagesOf(task({ cwd: 'general', ship: false }), { id: 's', status: 'idle' }, null)
+  expect(state(s)).toMatchObject({ build: 'done', pr: 'skipped', verify: 'skipped' })
+})
+
+test('work items: needs-you first, sessions without a task included once', () => {
+  const items = workItems(
+    [task({ id: 'a', liveId: null, createdAt: 5 }), task({ id: 'b', liveId: 's1' })],
+    [{ id: 's1', status: 'waiting' }, { id: 's2', status: 'idle', cwd: '/r/api' }],
+    [pipe([pr()], { id: 'p2', liveId: 's2' }), pipe([pr()], { id: 'p2b', liveId: 's2' })],
+  )
+  expect(items.map(i => i.id)).toEqual(['b', 'p2b', 'a'])
+  expect(items[1].project).toBe('api')
+})
+
+test('a done task without a PR is finished', () => {
+  const s = stagesOf(task({ done: true }), undefined, null)
+  expect(s.every(x => x.state === 'done' || x.state === 'skipped')).toBe(true)
+})
+
+test('an open-PR proposal waits at the PR stage, not build', () => {
+  const s = stagesOf(task(), { id: 's', status: 'idle' }, pipe([], { phase: 'waiting-for-session', suggestion: { kind: 'open-pr', text: '', at: 1 } }))
+  expect(currentOf(s)).toMatchObject({ id: 'pr', state: 'needs-you' })
+})
